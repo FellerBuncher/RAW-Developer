@@ -30,8 +30,30 @@ and installs it when you restart or close the app. Your edits, presets and learn
 - Light, colour, presence, tone curves, colour mixer per hue, colour grading, sharpening and noise reduction, vignette
   and grain, crop, straighten, rotate and mirror.
 - **Before / after** next to each other or with a split you can drag, zoom to 1:1, histogram.
-- Two checkboxes show **overexposure** (red on the photo, blue for solid black; `J`) and the **focus points** the camera used (`F`;
+- Two checkboxes show **overexposure** (red on the photo, blue for solid black; `O`) and the **focus points** the camera used (`P`;
   Canon).
+
+### Keys
+
+RAW Sorter uses the same keys for the same things.
+
+| Key | Both tools |
+|---|---|
+| `←` `→` or `PgUp` `PgDn` | previous / next photo (the arrows move a slider while you are using it) |
+| `F`, `F11` or `Enter` | full screen, `Esc` to leave it |
+| `Z` | 100% / whole photo |
+| `O` / `P` | overexposure / focus points |
+| `Ctrl+Z` | undo |
+| `Ctrl+O` / `Ctrl+,` | open a folder / settings |
+
+| Key | Only here |
+|---|---|
+| `A` | let the AI set every slider |
+| `\` / `Y` | before / before and after |
+| `R` / `H` / `E` | crop / heal / remove (erase) |
+| `Ctrl+C` / `Ctrl+V` | copy / paste the settings |
+| `Ctrl+Y` | redo |
+| `Ctrl+F` / `Ctrl+E` | search / export |
 
 ## It learns
 
@@ -55,7 +77,7 @@ the preview.
 
 ## Masks, removing and healing
 
-- **Remove** (`X`): paint over something and the AI takes it out, on your own PC. Painting a part is enough: it finds the
+- **Remove** (`E`): paint over something and the AI takes it out, on your own PC. Painting a part is enough: it finds the
   whole object. Right-click the place to bring it back.
 - **Better sky**: the AI finds the sky, sees whether it is blue, grey or a sunset, and improves it. The aircraft in front stays
   as it is.

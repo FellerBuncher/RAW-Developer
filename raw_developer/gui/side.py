@@ -125,7 +125,7 @@ class SidePanel(QWidget):
         self.setFixedWidth(338)
         self.histogram = Histogram()
         self.clipping, self.focus = QCheckBox("Overexposure"), QCheckBox("Focus points")
-        self.clipping.setToolTip("Red: burnt out, blue: solid black (J)")
+        self.clipping.setToolTip("Red: burnt out, blue: solid black (O)")
         self.clipping.setChecked(prefs.show_clipping)
         self.focus.setChecked(prefs.show_focus)
         marks = QHBoxLayout()
@@ -257,7 +257,7 @@ class SidePanel(QWidget):
         self.lens.show_optics(photo.optics)
         self.local.photo = photo.full_size
         self.focus.setText("Focus points" if photo.focus else "Focus points: none")
-        self.focus.setToolTip("Where the camera focused (F)" if photo.focus else
+        self.focus.setToolTip("Where the camera focused (P)" if photo.focus else
                               "This photo does not say where the camera focused; Canon RAW files usually do")
 
     def show_advice(self, advice: Advice) -> None:

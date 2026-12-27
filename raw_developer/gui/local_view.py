@@ -54,7 +54,7 @@ class LocalView(QWidget):
         vapour.clicked.connect(lambda: self.find_wanted.emit("vapour"))
         self.remover = QPushButton(f"Remove {SPARK}")
         self.remover.setCheckable(True)
-        self.remover.setToolTip("Paint over something and the AI removes it (X). Right-click the place to bring it back.")
+        self.remover.setToolTip("Paint over something and the AI removes it (E). Right-click the place to bring it back.")
         self.whole = QCheckBox("Find the whole object")
         self.whole.setChecked(True)
         self.whole.setToolTip("Painting a part of an object is enough. Turn it off to remove exactly what you paint.")

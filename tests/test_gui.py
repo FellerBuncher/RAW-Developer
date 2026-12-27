@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer
+from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -442,6 +443,28 @@ def test_overexposure_and_focus_overlays(window):
     line = [shot.pixelColor(round(middle.x() - left) + i, round(middle.y())) for i in range(-2, 3)]
     assert any(c.red() > 180 and c.green() < 120 for c in line)
     side.focus.click()
+
+
+def test_keys_shared_with_raw_sorter(window):
+    keys = {s.key().toString(): s for s in window.findChildren(QShortcut)}
+    first = window.strip.currentIndex().row()
+    keys["Right"].activated.emit()
+    assert window.strip.currentIndex().row() == first + 1
+    keys["Left"].activated.emit()
+    assert window.strip.currentIndex().row() == first
+    window.side.rows["contrast"].edit.setFocus()
+    assert not keys["Return"].isEnabled() and not keys["Left"].isEnabled() and not keys["F"].isEnabled()
+    window.canvas.setFocus()
+    assert keys["Return"].isEnabled() and keys["Left"].isEnabled()
+    keys["F"].activated.emit()
+    assert window.isFullScreen()
+    keys["Esc"].activated.emit()
+    assert not window.isFullScreen()
+    for key, check in (("O", window.side.clipping), ("P", window.side.focus), ("E", window.side.local.remover)):
+        keys[key].activated.emit()
+        assert check.isChecked()
+        keys[key].activated.emit()
+    assert "X" not in keys                                  # marks a photo as unsharp in RAW Sorter
 
 
 def test_better_sky_and_removal(window):

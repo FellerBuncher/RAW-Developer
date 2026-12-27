@@ -16,6 +16,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -45,6 +46,7 @@ from .filmstrip import Filmstrip, PhotoModel
 from .jobs import Jobs, Rendered, Renderer, RenderRequest, to_qimage
 from .session import Session, make_example
 from .side import SidePanel
+from .sliders import Track
 from .topbar import TopBar
 from .updates import Updates
 
@@ -175,32 +177,49 @@ class MainWindow(QMainWindow):
         self.canvas.update()
 
     def _shortcuts(self) -> None:
-        def typing() -> bool:
-            return isinstance(QApplication.focusWidget(), QLineEdit)
-
         def add(keys: str, action, while_typing: bool = False) -> None:
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.activated.connect(action)
-            if not while_typing:                    # letters belong to the search box while it has the focus
+            if not while_typing:
                 plain.append(shortcut)
 
-        plain: list[QShortcut] = []
+        def give_way() -> None:
+            """Letters belong to a text box while it has the focus, the arrows also to a slider or list;
+            Enter is only ours on the photo or the strip."""
+            focus = QApplication.focusWidget()
+            for shortcut in plain:
+                arrow = shortcut.key().toString() in ("Left", "Right")
+                shortcut.setEnabled(not isinstance(focus, (QLineEdit, Track, QComboBox) if arrow else QLineEdit))
+            enter.setEnabled(isinstance(focus, (Canvas, Filmstrip)))
+
+        def full_screen() -> None:
+            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+        def escape() -> None:
+            if self.isFullScreen() and not self.side.local.active:
+                self.showNormal()
+            self.side.local.stop()
+
+        plain: list[QShortcut] = []                 # the keys both tools have do the same in RAW Sorter
         add("Ctrl+O", self.choose_folder, True)
         add("Ctrl+E", self.export_selected, True)
         add("Ctrl+F", lambda: (self.top.search.setFocus(), self.top.search.selectAll()), True)
         add("Ctrl+,", self.edit_preferences, True)
-        add("F11", lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen(), True)
+        add("F11", full_screen, True)
         for keys, action in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo),
                              ("Ctrl+C", self.copy_settings), ("Ctrl+V", self.paste_settings), ("A", lambda: self.ask_ai(None)),
                              ("\\", self.top.before.click), ("Y", self.top.split.click), ("Z", self.canvas.toggle_zoom),
                              ("R", lambda: self.side.crop.crop.click()),
-                             ("J", lambda: self.side.clipping.click()), ("F", lambda: self.side.focus.click()),
+                             ("O", lambda: self.side.clipping.click()), ("P", lambda: self.side.focus.click()),
+                             ("F", full_screen),
                              ("H", lambda: self.side.local.heal.click()),
-                             ("X", lambda: self.side.local.remover.click()), ("Esc", lambda: self.side.local.stop()),
-                             ("PgUp", lambda: self.strip.step(-1)),
-                             ("PgDown", lambda: self.strip.step(1))):
+                             ("E", lambda: self.side.local.remover.click()), ("Esc", escape),
+                             ("PgUp", lambda: self.strip.step(-1)), ("Left", lambda: self.strip.step(-1)),
+                             ("PgDown", lambda: self.strip.step(1)), ("Right", lambda: self.strip.step(1))):
             add(keys, action)
-        QApplication.instance().focusChanged.connect(lambda *_: [s.setEnabled(not typing()) for s in plain])
+        enter = QShortcut(QKeySequence("Return"), self, full_screen)
+        give_way()
+        QApplication.instance().focusChanged.connect(give_way)
 
     def say(self, text: str, seconds: int = 8) -> None:
         self.status.setText(text)
