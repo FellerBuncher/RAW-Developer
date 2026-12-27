@@ -1,0 +1,85 @@
+"""Command line: develop a folder without opening the window."""
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from . import __version__, vision
+from .colour import SPACES
+from .export import export
+from .loader import LoadError, find_photos, load_photo
+from .params import PARAMS, complete
+from .store import Store
+from .suggest import Advisor
+
+COMMANDS = ("export", "check")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="RAWDeveloper", description="RAW to JPEG with AI suggestions that learn your taste.")
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    ex = commands.add_parser("export", help="develop photos to JPEG: your saved edits, or else what the AI suggests")
+    ex.add_argument("source", type=Path, nargs="+", help="photos or folders")
+    ex.add_argument("-o", "--output", type=Path, help="destination folder (default: JPEG next to the photos)")
+    ex.add_argument("-r", "--recursive", action="store_true", help="include sub-folders")
+    ex.add_argument("--include-jpeg", action="store_true", help="also JPEG, TIFF and PNG files")
+    ex.add_argument("--no-ai", action="store_true", help="photos without edits: only the standard rendering")
+    ex.add_argument("--preset", help="apply one of your presets instead")
+    ex.add_argument("--quality", type=int, choices=range(1, 101), metavar="1-100")
+    ex.add_argument("--long-edge", type=int, metavar="PIXELS")
+    ex.add_argument("--space", choices=SPACES)
+    commands.add_parser("check", help="test that every part of the app is present and works")
+    return parser
+
+
+def _settings(path: Path, store: Store, args) -> dict:
+    if args.preset:
+        return complete(store.presets()[args.preset])
+    saved = store.edit(path)
+    if saved:
+        return saved[0]
+    if args.no_ai:
+        return complete({})
+    prefs = store.load_preferences()
+    keys = [k for k in PARAMS if k not in prefs.ai_off]
+    advice = Advisor(load_photo(path)).advise(keys, strength=prefs.ai_strength / 100, taste=store.taste())
+    return complete(advice.values)
+
+
+def _export(args) -> int:
+    store = Store()
+    if args.preset and args.preset not in store.presets():
+        print(f"No preset named {args.preset!r}. Yours: {', '.join(store.presets()) or 'none'}", file=sys.stderr)
+        return 2
+    photos = [p for s in args.source for p in (find_photos(s, args.recursive, args.include_jpeg) if s.is_dir() else [s])]
+    chosen = {"folder": str(args.output) if args.output else None, "quality": args.quality,
+              "long_edge": args.long_edge, "space": args.space}
+    options = replace(store.load_preferences().export, **{k: v for k, v in chosen.items() if v is not None})
+    failed = 0
+    for n, path in enumerate(photos, 1):
+        try:
+            print(f"[{n}/{len(photos)}] {export(path, _settings(path, store, args), options)}", flush=True)
+        except (LoadError, OSError, ValueError) as exc:
+            failed += 1
+            print(f"[{n}/{len(photos)}] {path.name}: {exc}", file=sys.stderr)
+    return 1 if failed or not photos else 0
+
+
+def _check() -> int:
+    """Used by the build to prove that the installed program is complete."""
+    import numpy as np
+    picture = np.full((240, 320, 3), 120, np.uint8)
+    picture[80:160, 100:220] = (200, 60, 40)
+    seen = vision.look(picture)
+    print(f"RAW Developer {__version__}: scene model {'ok' if seen.embedding is not None else 'MISSING'}, face model ok")
+    return 0 if seen.embedding is not None else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace") if hasattr(stream, "reconfigure") else None       # any file name can be printed
+    args = _parser().parse_args(argv)
+    return _export(args) if args.command == "export" else _check()

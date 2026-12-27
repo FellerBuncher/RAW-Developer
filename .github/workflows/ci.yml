@@ -1,0 +1,64 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m ruff check .
+      - run: python -m pytest -q -n auto
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      - name: The tag must match the version in the app
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $version = python -c "import raw_developer; print(raw_developer.__version__)"
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "The app is $version, the tag ${{ github.ref_name }}" }
+      - name: Build app and installer
+        run: ./packaging/build.ps1
+      - name: Check the installed app really works (no Python involved)
+        run: ./packaging/check_installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RAWDeveloper-Setup
+          path: dist/RAWDeveloper-Setup.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # to attach the installer to a release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: RAWDeveloper-Setup
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: RAWDeveloper-Setup.exe
+          fail_on_unmatched_files: true
+          generate_release_notes: true

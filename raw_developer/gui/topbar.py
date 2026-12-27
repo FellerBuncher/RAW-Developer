@@ -1,0 +1,112 @@
+"""The bar at the top: folder, search, view and export."""
+from __future__ import annotations
+
+from PySide6.QtCore import QStringListModel, Qt, QTimer, Signal
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QCheckBox, QComboBox, QCompleter, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QToolButton, QWidget
+
+
+class TopBar(QWidget):
+    open_folder = Signal()
+    scope_changed = Signal()                     # sub-folders or JPEGs ticked
+    searched = Signal()
+    compare = Signal(str)                        # after, before, split
+    undo = Signal()
+    redo = Signal()
+    zoom = Signal()
+    export = Signal()
+    preferences = Signal()
+
+    def __init__(self, subfolders: bool, images_too: bool):
+        super().__init__(objectName="TopBar")
+        folder = QToolButton(text="Open folder…")
+        folder.setToolTip("Open a folder with photos (Ctrl+O)")
+        folder.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        folder.clicked.connect(lambda: self.open_folder.emit())
+        menu = QMenu(folder)
+        folder.setMenu(menu)
+        self.subfolders = self._option(menu, "Include sub-folders", subfolders)
+        self.images = self._option(menu, "Show JPEG, TIFF and PNG too", images_too)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search people, aircraft, kinds, names…")
+        self.search.setToolTip('Uses the names and kinds from RAW Sorter, and file and folder names.\n'
+                               'Several words narrow it down; "quotes" keep a name together. (Ctrl+F)')
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(170)
+        self.words = QStringListModel(self)
+        completer = QCompleter(self.words, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setMaxVisibleItems(14)
+        self.search.setCompleter(completer)
+        self._wait = QTimer(self, singleShot=True, interval=180)
+        self._wait.timeout.connect(self.searched)
+        self.search.textChanged.connect(lambda _: self._wait.start())
+        self.stars = QComboBox()
+        self.stars.setAccessibleName("Minimum number of stars")
+        self.stars.addItem("All stars", 0)
+        for n in range(1, 6):
+            self.stars.addItem("★" * n + ("" if n == 5 else " +"), n)
+        self.stars.currentIndexChanged.connect(lambda _: self.searched.emit())
+        self.everywhere = QCheckBox("Everywhere")
+        self.everywhere.setToolTip("Also find photos in other folders that you named in RAW Sorter")
+        self.everywhere.toggled.connect(self.searched)
+        self.count = QLabel("", objectName="Muted")
+
+        self.before = self._toggle("Before", "Show the undeveloped photo (\\)")
+        self.split = self._toggle("Split", "Before and after side by side (Y)")
+        self.before.clicked.connect(lambda on: self._compare("before" if on else "after"))
+        self.split.clicked.connect(lambda on: self._compare("split" if on else "after"))
+        self.undo_button = self._button("↶", "Undo (Ctrl+Z)", self.undo)
+        self.redo_button = self._button("↷", "Redo (Ctrl+Y)", self.redo)
+        zoom = self._button("100%", "Zoom to 100% and back (Z, or double-click)", self.zoom)
+        prefs = self._button("⚙", "Preferences (Ctrl+,)", self.preferences)
+        export = QPushButton("Export…", objectName="Primary")
+        export.setToolTip("Export the selected photos to JPEG (Ctrl+E)")
+        export.clicked.connect(self.export)
+
+        box = QHBoxLayout(self)
+        box.setContentsMargins(12, 8, 12, 8)
+        box.setSpacing(8)
+        box.addWidget(folder)
+        box.addSpacing(6)
+        box.addWidget(self.search, 1)
+        for w in (self.stars, self.everywhere, self.count):
+            box.addWidget(w)
+        box.addSpacing(6)
+        for w in (self.undo_button, self.redo_button, self.before, self.split, zoom, prefs, export):
+            box.addWidget(w)
+
+    def _option(self, menu: QMenu, text: str, on: bool) -> QAction:
+        action = menu.addAction(text)
+        action.setCheckable(True)
+        action.setChecked(on)
+        action.toggled.connect(lambda _: self.scope_changed.emit())
+        return action
+
+    @staticmethod
+    def _button(text: str, tip: str, signal) -> QToolButton:
+        b = QToolButton(text=text)
+        b.setToolTip(tip)
+        b.setAccessibleName(tip.split(" (")[0])
+        b.clicked.connect(lambda: signal.emit())
+        return b
+
+    @staticmethod
+    def _toggle(text: str, tip: str) -> QToolButton:
+        b = QToolButton(text=text)
+        b.setCheckable(True)
+        b.setToolTip(tip)
+        return b
+
+    def _compare(self, mode: str) -> None:
+        self.before.setChecked(mode == "before")
+        self.split.setChecked(mode == "split")
+        self.compare.emit(mode)
+
+    def query(self) -> tuple[str, int]:
+        return self.search.text().strip(), self.stars.currentData()
+
+    def set_tags(self, tags: list[tuple[str, int]]) -> None:
+        self.words.setStringList([f'"{t}"' if " " in t else t for t, _ in tags])

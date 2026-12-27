@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raw-developer"
+dynamic = ["version"]
+description = "RAW to JPEG with AI suggestions for every slider that learn your taste."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.26",
+    "Pillow>=11.1",
+    "rawpy>=0.24",
+    "PySide6-Essentials>=6.7",
+    "onnxruntime>=1.18",
+    "opencv-python-headless>=4.9,<5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "pyinstaller>=6.6", "ruff>=0.8"]
+
+[project.gui-scripts]
+raw-developer = "raw_developer.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "raw_developer.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["raw_developer*"]
+
+[tool.setuptools.package-data]
+raw_developer = ["models/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E701", "E731", "B905", "B023", "E402"]

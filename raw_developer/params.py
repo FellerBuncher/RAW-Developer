@@ -1,0 +1,102 @@
+"""Every adjustment the app knows: one table drives the sliders, the AI, presets and the learning."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+COLOURS = ("red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta")
+
+
+@dataclass(frozen=True)
+class Param:
+    key: str
+    label: str
+    panel: str
+    lo: float = -100
+    hi: float = 100
+    default: float = 0
+    step: float = 1
+    decimals: int = 0
+    ai: bool = True          # the AI has an opinion of its own (all sliders can still be learned)
+    group: str = ""          # sub-heading inside the panel
+    tip: str = ""
+
+    @property
+    def span(self) -> float:
+        return self.hi - self.lo
+
+    def clamp(self, value: float) -> float:
+        return round(min(self.hi, max(self.lo, float(value))), self.decimals)
+
+
+PANELS = {
+    "light": "Light", "colour": "Colour", "presence": "Presence", "looks": "Filters & LUTs", "curve": "Tone curve",
+    "mixer": "Colour mixer", "grading": "Colour grading", "detail": "Detail",
+    "effects": "Effects", "geometry": "Crop & straighten",
+}
+
+_MIXER = [Param(f"{part}_{c}", c.capitalize(), "mixer", ai=(part, c) in {("sat", "blue"), ("lum", "blue"), ("lum", "orange")},
+                group=title)
+          for part, title in (("hue", "Hue"), ("sat", "Saturation"), ("lum", "Luminance")) for c in COLOURS]
+
+_GRADING = [p for zone in ("Shadows", "Midtones", "Highlights") for p in (
+    Param(f"grade_{zone.lower()}_hue", "Hue", "grading", 0, 360, 0, ai=False, group=zone),
+    Param(f"grade_{zone.lower()}_sat", "Amount", "grading", 0, 100, 0, ai=False, group=zone))]
+
+PARAMS: dict[str, Param] = {p.key: p for p in [
+    Param("look_amount", "Strength", "looks", 0, 100, 100, ai=False, tip="How strongly the filter or LUT applies"),
+    Param("exposure", "Exposure", "light", -5, 5, 0, 0.05, 2, tip="Overall brightness, in stops"),
+    Param("contrast", "Contrast", "light"),
+    Param("highlights", "Highlights", "light", tip="Left: recover bright areas"),
+    Param("shadows", "Shadows", "light", tip="Right: open up dark areas"),
+    Param("whites", "Whites", "light", tip="Where the brightest tones end"),
+    Param("blacks", "Blacks", "light", tip="Where the darkest tones end"),
+    Param("temp", "Temperature", "colour", tip="Left: cooler, right: warmer"),
+    Param("tint", "Tint", "colour", tip="Left: greener, right: more magenta"),
+    Param("vibrance", "Vibrance", "colour", tip="Boosts muted colours, spares skin and strong colours"),
+    Param("saturation", "Saturation", "colour"),
+    Param("texture", "Texture", "presence", tip="Fine detail"),
+    Param("clarity", "Clarity", "presence", tip="Local contrast"),
+    Param("dehaze", "Dehaze", "presence", tip="Right: cut through haze, left: add mist"),
+    *_MIXER,
+    *_GRADING,
+    Param("grade_balance", "Balance", "grading", ai=False, group="Balance"),
+    Param("sharpen", "Sharpening", "detail", 0, 150, 40),
+    Param("sharpen_radius", "Radius", "detail", 0.5, 3, 1, 0.1, 1, ai=False),
+    Param("sharpen_mask", "Masking", "detail", 0, 100, 20, tip="Keep smooth areas free of sharpening"),
+    Param("noise", "Noise reduction", "detail", 0, 100, 0),
+    Param("noise_colour", "Colour noise", "detail", 0, 100, 25),
+    Param("vignette", "Vignette", "effects", tip="Left: darker corners"),
+    Param("grain", "Grain", "effects", 0, 100, 0, ai=False),
+    Param("angle", "Straighten", "geometry", -15, 15, 0, 0.1, 1, tip="In degrees"),
+]}
+
+# Settings that are not sliders.
+EXTRAS: dict[str, Any] = {
+    "look": None, "bw": False, "crop": None, "rotate": 0, "flip": False,
+    "curve": None, "curve_r": None, "curve_g": None, "curve_b": None,
+}
+GEOMETRY = {"crop", "rotate", "flip", "angle"}      # belong to one photo: not in presets or copy/paste
+
+Settings = dict[str, Any]
+
+
+def defaults() -> Settings:
+    return {k: p.default for k, p in PARAMS.items()} | EXTRAS
+
+
+def complete(partial: Settings) -> Settings:
+    """Fill in defaults and drop anything unknown (settings saved by another version)."""
+    out = defaults()
+    out.update({k: v for k, v in partial.items() if k in out})
+    return out
+
+
+def changed(settings: Settings) -> Settings:
+    """Only what differs from the defaults."""
+    base = defaults()
+    return {k: v for k, v in settings.items() if k in base and v != base[k]}
+
+
+def in_panel(panel: str) -> list[Param]:
+    return [p for p in PARAMS.values() if p.panel == panel]

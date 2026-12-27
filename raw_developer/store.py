@@ -1,0 +1,162 @@
+"""Everything the app remembers, in one local folder: your edits, presets, settings and what it learned.
+
+Windows: %LOCALAPPDATA%\\RAWDeveloper, elsewhere ~/.raw_developer, or $RAW_DEVELOPER_HOME.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+import numpy as np
+
+from .learning import Example, Taste
+from .params import GEOMETRY, Settings, changed, complete
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS edits (photo TEXT PRIMARY KEY, path TEXT, settings TEXT, touched TEXT, updated REAL, exported REAL);
+CREATE TABLE IF NOT EXISTS examples (photo TEXT PRIMARY KEY, scene TEXT, embedding BLOB, neutral TEXT, final TEXT, updated REAL);
+CREATE TABLE IF NOT EXISTS presets (name TEXT PRIMARY KEY, settings TEXT);
+"""
+
+
+def data_dir() -> Path:
+    if os.environ.get("RAW_DEVELOPER_HOME"):
+        path = Path(os.environ["RAW_DEVELOPER_HOME"])
+    elif os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        path = Path(os.environ["LOCALAPPDATA"]) / "RAWDeveloper"
+    else:
+        path = Path.home() / ".raw_developer"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@dataclass
+class ExportOptions:
+    folder: str = ""                       # "" = a folder "JPEG" next to the photo
+    quality: int = 92
+    long_edge: int = 0                     # 0 = full size
+    space: str = "sRGB"
+    sharpen: str = "standard"              # off, standard, strong (after resizing)
+    name: str = "{name}"
+    metadata: bool = True
+    location: bool = False                 # include GPS
+    watermark: str = ""
+
+
+@dataclass
+class Preferences:
+    ai_strength: int = 100
+    ai_on_open: bool = False               # suggest by itself for photos without edits
+    ai_off: list[str] = field(default_factory=list)          # sliders "Suggest all" must leave alone
+    learn: bool = True
+    panels: list[str] = field(default_factory=list)          # order; empty = standard
+    hidden_panels: list[str] = field(default_factory=list)
+    collapsed: list[str] = field(default_factory=lambda: ["curve", "mixer", "grading", "detail", "effects", "geometry"])
+    accent: str = "#f5a623"
+    background: str = "dark"
+    write_xmp: bool = False
+    subfolders: bool = True
+    images_too: bool = False
+    last_folder: str = ""
+    auto_update: bool = True
+    export: ExportOptions = field(default_factory=ExportOptions)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Preferences:
+        def known(kind, values: dict) -> dict:
+            standard = kind()
+            return {f.name: values[f.name] for f in fields(kind)
+                    if f.name in values and isinstance(values[f.name], type(getattr(standard, f.name)))}
+        export = ExportOptions(**known(ExportOptions, data.get("export") or {}))
+        return cls(**{k: v for k, v in known(cls, data).items() if k != "export"}, export=export)
+
+
+def photo_key(path: Path) -> str:
+    """Name and size: an edit survives when RAW Sorter (or you) moves the photo to another folder."""
+    return f"{path.name.lower()}|{path.stat().st_size}"
+
+
+class Store:
+    def __init__(self, folder: Path | None = None):
+        self.folder = folder or data_dir()
+        self._db = sqlite3.connect(self.folder / "developer.db", check_same_thread=False)
+        self._lock = threading.RLock()
+        self._db.executescript(SCHEMA)
+        self._taste: Taste | None = None
+
+    def _q(self, sql: str, *args) -> list:
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+            self._db.commit()
+            return rows
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    # ------------------------------------------------------------------ edits
+    def edit(self, path: Path) -> tuple[Settings, set[str]] | None:
+        """The saved settings of a photo and which sliders were touched."""
+        rows = self._q("SELECT settings, touched FROM edits WHERE photo = ?", photo_key(path))
+        return (complete(json.loads(rows[0][0])), set(json.loads(rows[0][1]))) if rows else None
+
+    def save_edit(self, path: Path, settings: Settings, touched: set[str]) -> None:
+        self._q("INSERT INTO edits VALUES (?, ?, ?, ?, ?, NULL) ON CONFLICT(photo) DO UPDATE SET path = excluded.path, "
+                "settings = excluded.settings, touched = excluded.touched, updated = excluded.updated",
+                photo_key(path), str(path), json.dumps(changed(settings)), json.dumps(sorted(touched)), time.time())
+
+    def forget_edit(self, path: Path) -> None:
+        self._q("DELETE FROM edits WHERE photo = ?", photo_key(path))
+
+    def mark_exported(self, path: Path) -> None:
+        self._q("UPDATE edits SET exported = ? WHERE photo = ?", time.time(), photo_key(path))
+
+    def edited(self) -> dict[str, bool]:
+        """photo key -> has it been exported since the last change?"""
+        return {k: bool(e and e >= u) for k, u, e in self._q("SELECT photo, updated, exported FROM edits")}
+
+    # ------------------------------------------------------------------ learning
+    def learn(self, path: Path, example: Example) -> None:
+        vector = None if example.embedding is None else example.embedding.astype(np.float32).tobytes()
+        self._q("INSERT OR REPLACE INTO examples VALUES (?, ?, ?, ?, ?, ?)", photo_key(path), example.scene, vector,
+                json.dumps(example.neutral), json.dumps(example.final), time.time())
+        self._taste = None
+
+    def taste(self) -> Taste:
+        if self._taste is None:
+            rows = self._q("SELECT scene, embedding, neutral, final FROM examples ORDER BY updated")
+            self._taste = Taste([Example(s, None if v is None else np.frombuffer(v, np.float32), json.loads(n), json.loads(f))
+                                 for s, v, n, f in rows])
+        return self._taste
+
+    def forget_taste(self) -> None:
+        self._q("DELETE FROM examples")
+        self._taste = None
+
+    # ------------------------------------------------------------------ presets
+    def presets(self) -> dict[str, Settings]:
+        return {n: json.loads(s) for n, s in self._q("SELECT name, settings FROM presets ORDER BY name COLLATE NOCASE")}
+
+    def save_preset(self, name: str, settings: Settings) -> None:
+        kept = {k: v for k, v in changed(settings).items() if k not in GEOMETRY}
+        self._q("INSERT OR REPLACE INTO presets VALUES (?, ?)", name, json.dumps(kept))
+
+    def delete_preset(self, name: str) -> None:
+        self._q("DELETE FROM presets WHERE name = ?", name)
+
+    # ------------------------------------------------------------------ preferences
+    def load_preferences(self) -> Preferences:
+        try:
+            return Preferences.from_dict(json.loads((self.folder / "settings.json").read_text("utf-8")))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return Preferences()
+
+    def save_preferences(self, p: Preferences) -> None:
+        temporary = self.folder / "settings.json.new"
+        temporary.write_text(json.dumps(asdict(p), indent=1), "utf-8")
+        os.replace(temporary, self.folder / "settings.json")
