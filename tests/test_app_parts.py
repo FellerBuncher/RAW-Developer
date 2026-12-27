@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import sqlite3
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -248,6 +249,28 @@ def fake_github(monkeypatch, setup=b"installer", digest=None, version="v9.1.0"):
         headers = {"Content-Length": str(len(setup))}
 
     monkeypatch.setattr(updater, "_get", lambda url, timeout: Reply(json.dumps(release).encode() if url == updater.API else setup))
+
+
+def canon_file(path, points, on):
+    """The part of a CR2 that says where the camera focused."""
+    n = len(points)
+    bits = [sum(1 << (i % 16) for i in on if i // 16 == k) for k in range((n + 15) // 16)]
+    columns = [v for i in (2, 3, 0, 1) for v in (p[i] for p in points)]
+    af = struct.pack(f"<{8 + 4 * n + len(bits)}h", 0, 0, n, n, 5000, 4000, 5000, 4000, *columns, *bits)
+    table = lambda *tag: struct.pack("<HHHII", 1, *tag) + b"\0" * 4                          # one tag: 18 bytes
+    path.write_bytes(b"II*\0" + struct.pack("<I", 8) + table(0x8769, 4, 1, 26) + table(0x927C, 7, 1, 44)
+                     + table(0x26, 3, len(af) // 2, 62) + af)
+    return path
+
+
+def test_focus_points(tmp_path):
+    file = canon_file(tmp_path / "a.cr2", [(0, 0, 200, 300), (1000, 800, 200, 300), (-500, 0, 200, 300)], [1])
+    assert metadata.focus_points(file) == [pytest.approx([0.7, 0.3, 0.04, 0.075])]            # right of the centre and above it
+    assert metadata.focus_points(file, 6) == [pytest.approx([0.7, 0.7, 0.075, 0.04])]         # camera turned: top right -> bottom right
+    assert metadata.focus_points(file, 5) == [pytest.approx([0.3, 0.3, 0.075, 0.04])]
+    assert metadata.focus_points(file, 3) == [pytest.approx([0.3, 0.7, 0.04, 0.075])]
+    (tmp_path / "b.cr2").write_bytes(file.read_bytes()[:70])
+    assert metadata.focus_points(tmp_path / "b.cr2") == [] == metadata.focus_points(tmp_path / "missing.cr2")
 
 
 def test_update_is_found_and_verified(monkeypatch):

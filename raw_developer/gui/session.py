@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..learning import Example
 from ..loader import Photo
-from ..params import GEOMETRY, PARAMS, Settings, complete
+from ..params import NO_AI, PARAMS, SHAPE, Settings, complete
 from ..suggest import Advice, Advisor
 
 
@@ -87,6 +87,6 @@ class Session:
 
 def make_example(photo: Photo, advisor: Advisor | None, settings: Settings, touched: set[str], strength: float) -> Example:
     """What there is to learn from a finished photo: what the AI would have done, and what you kept."""
-    advisor = advisor or Advisor(photo, complete({k: settings[k] for k in GEOMETRY}))
+    advisor = advisor or Advisor(photo, complete({k: settings[k] for k in SHAPE}))
     neutral = advisor.advise(strength=strength).neutral
-    return Example(advisor.scene, advisor.seen.embedding, neutral, {k: settings[k] for k in touched if k in PARAMS})
+    return Example(advisor.scene, advisor.seen.embedding, neutral, {k: settings[k] for k in touched if k in PARAMS and k not in NO_AI})

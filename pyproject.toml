@@ -16,6 +16,7 @@ dependencies = [
     "PySide6-Essentials>=6.7",
     "onnxruntime>=1.18",
     "opencv-python-headless>=4.9,<5",
+    "lensfunpy>=1.18",
 ]
 
 [project.optional-dependencies]

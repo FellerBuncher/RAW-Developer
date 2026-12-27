@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -10,7 +10,8 @@ import numpy as np
 import rawpy
 from PIL import Image, ImageOps
 
-from . import colour
+from . import colour, lens, local, metadata
+from .params import Settings
 
 RAW_EXTENSIONS = {
     ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".ori",
@@ -37,11 +38,28 @@ class Photo:
     is_raw: bool = True
     iso: float = 0.0                        # 0 = unknown
     noise: float = 0.0                      # measured at full resolution, relative to mid-grey
+    optics: lens.Optics | None = None       # None: nothing known, or not a RAW file
+    focus: list = field(default_factory=list)      # focus points, see metadata.focus_points
+    _clean: tuple | None = None
 
     @property
     def scale(self) -> float:
         """Pixels here per pixel of the full photo."""
         return max(self.pixels.shape[:2]) / max(self.full_size)
+
+    def clean(self, s: Settings) -> np.ndarray:
+        """The pixels with lens errors corrected, objects removed and spots healed; the last result is kept."""
+        model = lens.profile(self.optics) if s["lens"] and self.optics else ""
+        by_hand = s["distortion"], s["lens_light"]
+        if not (model or any(by_hand) or s["spots"] or s["removed"]):
+            return self.pixels
+        key, repairs, kept = (model, by_hand), (s["removed"], s["spots"]), self._clean
+        straight = kept[1] if kept and kept[0] == key else lens.correct(self.pixels, self.optics, model, *by_hand)
+        if kept and kept[0] == key and kept[2] == repairs:
+            return kept[3]
+        healed = local.heal(local.without(straight, s["removed"]), s["spots"])
+        self._clean = key, straight, repairs, healed
+        return healed
 
 
 def find_photos(folder: Path, recursive: bool = False, include_images: bool = False) -> list[Path]:
@@ -129,13 +147,14 @@ def _load_raw(path: Path, full: bool) -> Photo:
         kelvin = colour.kelvin_from_camera(raw.camera_whitebalance, raw.rgb_xyz_matrix)
         preview = _embedded(raw, 400)
         iso = float(raw.other.iso_speed or 0)
+        optics, focus = metadata.optics(path, raw), metadata.focus_points(path, raw.sizes.flip)
     if full:
         full_size = (rgb.shape[1], rgb.shape[0])
     noise = _noise(rgb)
     # Highlight blending makes LibRaw scale to the strongest white-balance gain; undo that so 1.0 = clipping.
     pixels = _shrink(rgb, full).astype(np.float32)
     pixels *= max(gains) / min(gains) / 65535
-    return Photo(path, pixels, full_size, kelvin, _match_brightness(pixels, preview), True, iso, noise)
+    return Photo(path, pixels, full_size, kelvin, _match_brightness(pixels, preview), True, iso, noise, optics, focus)
 
 
 def _match_brightness(pixels: np.ndarray, preview: Image.Image | None) -> float:

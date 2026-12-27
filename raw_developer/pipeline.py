@@ -11,8 +11,12 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from . import colour, looks
-from .params import COLOURS, Settings
+from . import art, colour, looks
+from .art import blur as _blur
+from .loader import Photo
+from .local import draw
+from .local import step as _step
+from .params import COLOURS, PARAMS, Settings
 
 LUT_MAX = 8.0                    # brightest linear value the tone curve distinguishes
 LUT_SIZE = 1 << 14
@@ -26,6 +30,8 @@ class Frame:
     size: tuple[int, int]             # width, height of the whole picture at this rendering scale
     origin: tuple[int, int] = (0, 0)
     scale: float = 1.0                # rendered pixels per pixel of the full-resolution photo
+    photo: tuple[int, int] = (0, 0)   # width, height of the untouched photo, to place masks; without it they are left out
+    cropped: bool = True
 
 
 # ------------------------------------------------------------------ geometry
@@ -37,14 +43,19 @@ def orient(pixels: np.ndarray, s: Settings) -> np.ndarray:
     return np.ascontiguousarray(pixels)
 
 
+def _turn(w: int, h: int, angle: float) -> np.ndarray:
+    a = np.radians(abs(angle))
+    zoom = max(np.cos(a) + np.sin(a) * h / w, np.cos(a) + np.sin(a) * w / h)
+    return cv2.getRotationMatrix2D((w / 2, h / 2), -angle, zoom)
+
+
 def straighten(pixels: np.ndarray, angle: float) -> np.ndarray:
     """Rotate, zooming in just enough that no empty corners show."""
     if not angle:
         return pixels
     h, w = pixels.shape[:2]
-    a = np.radians(abs(angle))
-    zoom = max(np.cos(a) + np.sin(a) * h / w, np.cos(a) + np.sin(a) * w / h)
-    m = cv2.getRotationMatrix2D(((w - 1) / 2, (h - 1) / 2), -angle, zoom)
+    m = _turn(w, h, angle)
+    m[:, 2] += m[:, :2] @ (0.5, 0.5) - 0.5                 # OpenCV counts from the middle of the first pixel
     return cv2.warpAffine(pixels, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
@@ -55,27 +66,34 @@ def crop_box(size: tuple[int, int], crop) -> tuple[int, int, int, int]:
     return left, top, max(left + 1, round(x1 * w)), max(top + 1, round(y1 * h))
 
 
-def geometry(pixels: np.ndarray, s: Settings, cropped: bool = True) -> np.ndarray:
-    pixels = straighten(orient(pixels, s), s["angle"])
+def geometry(photo: Photo, s: Settings, cropped: bool = True) -> np.ndarray:
+    """The photo with everything done that comes before developing: lens, healing, turning, straightening, cropping."""
+    pixels = straighten(orient(photo.clean(s), s), s["angle"])
     if cropped and s["crop"]:
         x0, y0, x1, y1 = crop_box((pixels.shape[1], pixels.shape[0]), s["crop"])
         pixels = np.ascontiguousarray(pixels[y0:y1, x0:x1])
     return pixels
 
 
+def placement(size: tuple[int, int], s: Settings, cropped: bool = True) -> np.ndarray:
+    """3 x 3 matrix from fractions of the untouched photo to fractions of the picture that `geometry` makes."""
+    m = np.eye(3)
+    w, h = size
+    for _ in range(s["rotate"] % 360 // 90):
+        m, w, h = np.array([[0, -1, 1], [1, 0, 0], [0, 0, 1]]) @ m, h, w
+    if s["flip"]:
+        m = np.diag([-1, 1, 1]) @ m
+        m[0, 2] += 1
+    if s["angle"]:
+        turn = np.vstack([_turn(w, h, s["angle"]), [0, 0, 1]])
+        m = np.diag([1 / w, 1 / h, 1]) @ turn @ np.diag([w, h, 1]) @ m
+    if cropped and s["crop"]:
+        x0, y0, x1, y1 = s["crop"]
+        m = np.diag([1 / (x1 - x0), 1 / (y1 - y0), 1]) @ np.array([[1, 0, -x0], [0, 1, -y0], [0, 0, 1]]) @ m
+    return m
+
+
 # ------------------------------------------------------------------ helpers
-def _blur(img: np.ndarray, sigma: float) -> np.ndarray:
-    """Gaussian blur; large ones run on a smaller copy, which looks the same and is far faster."""
-    if sigma < 0.2:
-        return img
-    if sigma <= 6:
-        return cv2.GaussianBlur(img, (0, 0), sigma)
-    k = sigma / 3
-    h, w = img.shape[:2]
-    small = cv2.resize(img, (max(1, round(w / k)), max(1, round(h / k))), interpolation=cv2.INTER_AREA)
-    return cv2.resize(cv2.GaussianBlur(small, (0, 0), 3), (w, h), interpolation=cv2.INTER_LINEAR)
-
-
 def _smooth_keep_edges(img: np.ndarray, radius: float, eps: float) -> np.ndarray:
     """Fast guided filter: smooths texture but not edges, so local adjustments leave no halos."""
     h, w = img.shape
@@ -91,11 +109,6 @@ def _smooth_keep_edges(img: np.ndarray, radius: float, eps: float) -> np.ndarray
     if k > 1:
         a, b = cv2.resize(a, (w, h)), cv2.resize(b, (w, h))
     return a * img + b
-
-
-def _step(v: np.ndarray, lo: float, hi: float) -> np.ndarray:
-    t = np.clip((v - lo) / (hi - lo), 0, 1)
-    return t * t * (3 - 2 * t)
 
 
 def _darkest(img: np.ndarray) -> np.ndarray:
@@ -226,6 +239,30 @@ def _detail(img: np.ndarray, s: Settings, luma: np.ndarray, frame: Frame) -> np.
     return img + add[..., None]
 
 
+def _vapour(img: np.ndarray, amount: float, luma: np.ndarray, frame: Frame) -> np.ndarray:
+    """Condensation is a soft, nearly white veil, brighter than what is around it. That is what becomes denser here;
+    grain (too fine) and the lines and edges of the aircraft (too sharp) stay as they are."""
+    edge = max(frame.size)
+    y = _blur(_luma(img, luma), edge * 0.0012)
+    sizes = [edge * v for v in (0.08, 0.05, 0.05, 0.03, 0.03, 0.03, 0.015, 0.015, 0.015)]
+    air = y                                                          # the air as it would be without anything in it:
+    for size in sizes:                                               # first fill in what is dark (or the sky beside an
+        air = np.maximum(y, _blur(air, size))                        # aircraft would count as a veil), then cut off what is bright
+    full = air
+    for size in sizes[:6]:
+        air = np.minimum(full, _blur(air, size))
+    veil = np.maximum(y - _blur(air, edge * 0.01) - 0.012, 0) + np.maximum(y - _blur(full, edge * 0.006), 0)
+    sharp = _blur(np.abs(y - _blur(y, edge * 0.0025)), edge * 0.0025)
+    soft = _blur(img, edge * 0.0012)
+    top = soft.max(axis=2)
+    white = 1 - _step((top - soft.min(axis=2)) / np.maximum(top, 0.02), 0.35, 0.75)
+    more = veil * (1 - _step(sharp, 0.02, 0.07)) * white * amount * 3
+    grey = _luma(img, luma)
+    room = np.maximum(0.98 - grey, 0.02)
+    lift = (room * (1 - np.exp(-more / room)))[..., None]             # denser in proportion, but never burnt out
+    return img + (grey[..., None] - img) * np.minimum(4 * lift, 0.9) + lift
+
+
 # ------------------------------------------------------------------ colour
 @lru_cache(maxsize=32)
 def _hue_table(values: tuple[float, ...]) -> np.ndarray:
@@ -317,8 +354,37 @@ def _effects(img: np.ndarray, s: Settings, frame: Frame) -> np.ndarray:
 # ------------------------------------------------------------------ all together
 def render(pixels: np.ndarray, s: Settings, kelvin: float, base_ev: float, frame: Frame | None = None,
            space: str = "sRGB") -> np.ndarray:
-    """Develop linear Rec.2020 pixels (geometry already applied) into 8-bit RGB."""
+    """Develop linear Rec.2020 pixels (geometry already applied) into 8-bit RGB, masks included."""
     frame = frame or Frame((pixels.shape[1], pixels.shape[0]))
+    plain = out = _develop(pixels, s, kelvin, base_ev, frame, space)
+    for mask in s["masks"] or [] if frame.photo[0] else []:
+        changes = {k: PARAMS[k].clamp(s[k] + v) for k, v in mask["values"].items() if v}
+        if not changes:
+            continue
+        # Developed once more with the mask's sliders; the difference counts as far as the mask says.
+        strength = _placed(draw(mask, frame.photo), s, frame, out.shape)
+        other = _develop(pixels, s | changes, kelvin, base_ev, frame, space, strength)
+        out = out.copy() if out is plain else out
+        for y in range(0, len(out), 512):                  # in strips: a full photo would take gigabytes
+            part = np.s_[y:y + 512]
+            change = (other[part].astype(np.float32) - plain[part]) * strength[part][..., None]
+            out[part] = np.clip(out[part] + change + 0.5, 0, 255)
+    if any(s[k] for k in ("art", "fade", "leak", "border")):
+        img = art.style(out.astype(np.float32) / 255, s["art"], s["art_amount"], s["art_detail"], frame)
+        out = cv2.convertScaleAbs(np.clip(art.finish(img, s, frame), 0, 1), alpha=255)
+    return out
+
+
+def _placed(mask: np.ndarray, s: Settings, frame: Frame, shape: tuple) -> np.ndarray:
+    """The mask moved to where the photo is in the rendered part."""
+    h, w = mask.shape
+    m = np.diag([*frame.size, 1]) @ placement(frame.photo, s, frame.cropped) @ np.diag([1 / w, 1 / h, 1])
+    m[:2, 2] += m[:2, :2] @ (0.5, 0.5) - 0.5 - np.array(frame.origin)
+    return cv2.warpAffine(mask.astype(np.float32), m[:2], (shape[1], shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def _develop(pixels: np.ndarray, s: Settings, kelvin: float, base_ev: float, frame: Frame, space: str,
+             weight: np.ndarray | None = None) -> np.ndarray:
     luma = colour.LUMA[space]
     gain = 2.0 ** (base_ev + s["exposure"])
     matrix = colour.FROM_REC2020[space] @ colour.white_balance(s["temp"], s["tint"], kelvin) * gain
@@ -335,7 +401,12 @@ def render(pixels: np.ndarray, s: Settings, kelvin: float, base_ev: float, frame
         img = _denoise(img, s, frame)
     if s["clarity"] or s["texture"] or s["sharpen"]:
         img = _detail(img, s, luma, frame)
+    if s["vapour"]:
+        img = _vapour(img, s["vapour"] / 100, luma, frame)
+    if s["blur"]:
+        img = art.lens_blur(img, s["blur"], frame, weight)
     img = adjust_colour(img, s, luma, CAMERA_COLOUR)
+    img = art.glow(img, s, frame)
     img = looks.apply(img, s["look"], s["look_amount"])
     img = _effects(img, s, frame)
     return cv2.convertScaleAbs(np.clip(img, 0, 1), alpha=255)

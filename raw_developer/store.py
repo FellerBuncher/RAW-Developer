@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from .learning import Example, Taste
-from .params import GEOMETRY, Settings, changed, complete
+from .params import LENS, ONE_PHOTO, Settings, changed, complete
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS edits (photo TEXT PRIMARY KEY, path TEXT, settings TEXT, touched TEXT, updated REAL, exported REAL);
@@ -59,6 +59,8 @@ class Preferences:
     collapsed: list[str] = field(default_factory=lambda: ["curve", "mixer", "grading", "detail", "effects", "geometry"])
     accent: str = "#f5a623"
     background: str = "dark"
+    show_clipping: bool = False
+    show_focus: bool = False
     write_xmp: bool = False
     subfolders: bool = True
     images_too: bool = False
@@ -110,9 +112,6 @@ class Store:
                 "settings = excluded.settings, touched = excluded.touched, updated = excluded.updated",
                 photo_key(path), str(path), json.dumps(changed(settings)), json.dumps(sorted(touched)), time.time())
 
-    def forget_edit(self, path: Path) -> None:
-        self._q("DELETE FROM edits WHERE photo = ?", photo_key(path))
-
     def mark_exported(self, path: Path) -> None:
         self._q("UPDATE edits SET exported = ? WHERE photo = ?", time.time(), photo_key(path))
 
@@ -143,7 +142,7 @@ class Store:
         return {n: json.loads(s) for n, s in self._q("SELECT name, settings FROM presets ORDER BY name COLLATE NOCASE")}
 
     def save_preset(self, name: str, settings: Settings) -> None:
-        kept = {k: v for k, v in changed(settings).items() if k not in GEOMETRY}
+        kept = {k: v for k, v in changed(settings).items() if k not in ONE_PHOTO | LENS}
         self._q("INSERT OR REPLACE INTO presets VALUES (?, ?)", name, json.dumps(kept))
 
     def delete_preset(self, name: str) -> None:

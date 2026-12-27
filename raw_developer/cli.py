@@ -6,11 +6,11 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import __version__, vision
+from . import __version__, lens, looks, vision
 from .colour import SPACES
 from .export import export
 from .loader import LoadError, find_photos, load_photo
-from .params import PARAMS, complete
+from .params import NO_AI, PARAMS, complete
 from .store import Store
 from .suggest import Advisor
 
@@ -44,7 +44,7 @@ def _settings(path: Path, store: Store, args) -> dict:
     if args.no_ai:
         return complete({})
     prefs = store.load_preferences()
-    keys = [k for k in PARAMS if k not in prefs.ai_off]
+    keys = [k for k in PARAMS if k not in prefs.ai_off and k not in NO_AI]
     advice = Advisor(load_photo(path)).advise(keys, strength=prefs.ai_strength / 100, taste=store.taste())
     return complete(advice.values)
 
@@ -74,8 +74,13 @@ def _check() -> int:
     picture = np.full((240, 320, 3), 120, np.uint8)
     picture[80:160, 100:220] = (200, 60, 40)
     seen = vision.look(picture)
-    print(f"RAW Developer {__version__}: scene model {'ok' if seen.embedding is not None else 'MISSING'}, face model ok")
-    return 0 if seen.embedding is not None else 1
+    subject = vision.outline(picture)
+    found = lens.exact(lens.Optics("Canon", "Canon EOS 7D", "EF50mm f/1.8 STM", 50, 2))
+    fine = {"scene model": seen.embedding is not None, "subject model": subject.max() > 0.5, "sky model": vision.sky(picture) is not None,
+            "removal model": vision.fill(picture, picture[..., 0] > 150).shape == picture.shape,
+            "lens profiles": bool(found), "film looks": len(looks.groups()["Colour film"]) > 0}
+    print(f"RAW Developer {__version__}: " + ", ".join(f"{name} {'ok' if ok else 'MISSING'}" for name, ok in fine.items()))
+    return 0 if all(fine.values()) else 1
 
 
 def main(argv: list[str] | None = None) -> int:

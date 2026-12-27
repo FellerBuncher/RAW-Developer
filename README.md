@@ -29,7 +29,9 @@ and installs it when you restart or close the app. Your edits, presets and learn
 - Every value is yours to change. Double-click a slider to reset it. Undo goes back as far as you like.
 - Light, colour, presence, tone curves, colour mixer per hue, colour grading, sharpening and noise reduction, vignette
   and grain, crop, straighten, rotate and mirror.
-- **Before / after** next to each other or with a split you can drag, zoom to 1:1, histogram with clipping warnings.
+- **Before / after** next to each other or with a split you can drag, zoom to 1:1, histogram.
+- Two checkboxes show **overexposure** (red on the photo, blue for solid black; `J`) and the **focus points** the camera used (`F`;
+  Canon).
 
 ## It learns
 
@@ -40,9 +42,34 @@ sliders it may touch, and you can make it forget everything.
 
 ## Filters and LUTs
 
-Eleven built-in filters with a live preview of your own photo and a strength slider. **Import LUT** adds your own:
-`.cube` files (3D and 1D) and HaldCLUT images. LUTs are applied to the finished picture, as made for sRGB photos;
-LUTs meant for log video will look too strong.
+Eleven filters and 131 film looks (colour, black and white and instant film, creative), all previewed on your own photo, with
+a strength slider. **Import LUT** adds your own: `.cube` files (3D and 1D) and HaldCLUT images. LUTs for log video work
+too: the app recognises S-Log3, V-Log, C-Log3, LogC3, F-Log, F-Log2 and D-Log by name and converts your photo first.
+Right-click a LUT to change what it was made for.
+
+## Artistic
+
+Ten styles: oil paint, watercolour, pencil, coloured pencil, ink, comic, print dots, poster, engraving and mosaic, with
+strength and detail. Also lens blur, glow, halation, fade, light leak and borders. The export has the same brush strokes as
+the preview.
+
+## Masks, removing and healing
+
+- **Remove** (`X`): paint over something and the AI takes it out, on your own PC. Painting a part is enough: it finds the
+  whole object. Right-click the place to bring it back.
+- **Better sky**: the AI finds the sky, sees whether it is blue, grey or a sunset, and improves it. The aircraft in front stays
+  as it is.
+- **Vapour**: brings out condensation over the wings and at the wingtips. The AI looks for the aircraft and works only
+  around it. It strengthens what is there and does not invent any.
+- **Masks**: subject and sky (found by the AI), brush, circle and gradient, each with its own set of sliders. Invert the subject
+  and add lens blur for a soft background.
+- **Heal** (`H`): click a dust spot; drag its source if you know a better one.
+
+## Lens corrections
+
+Distortion, colour fringes and dark corners are corrected with the measurements of [Lensfun](https://lensfun.github.io):
+more than 1500 lenses, including most Canon EF and EF-S and Sigma lenses. If your lens has not been measured, choose a similar one once
+(the app remembers it) or use the sliders.
 
 ## Search by person, aircraft or anything else
 
@@ -67,10 +94,6 @@ RAWDeveloper.exe export --help
 
 It uses your saved edits, and AI suggestions for photos you have not edited.
 
-## What it does not do
-
-No local adjustments (masks, healing) and no lens-profile corrections.
-
 ## Development
 
 ```
@@ -89,11 +112,14 @@ tests, builds, checks the installer and publishes it; installed apps then update
 | `params.py` | every slider: name, range, panel |
 | `loader.py`, `colour.py`, `pipeline.py` | RAW to picture, in linear Rec. 2020 floating point |
 | `vision.py`, `suggest.py`, `learning.py` | what is in the photo, what suits it, what you like |
+| `lens.py`, `local.py`, `art.py` | lens corrections, masks and removing, artistic styles |
 | `looks.py`, `export.py`, `metadata.py`, `sidecar.py`, `tags.py` | filters and LUTs, JPEG, EXIF, XMP, search |
 | `store.py`, `updater.py`, `cli.py` | your data, updates, command line |
 | `gui/` | the window |
 
 ## Licence and credits
 
-MIT. Uses [LibRaw](https://www.libraw.org) through rawpy, OpenCV, ONNX Runtime and Qt (PySide6). The models are listed in
-[raw_developer/models](raw_developer/models/README.md).
+MIT. Uses [LibRaw](https://www.libraw.org) through rawpy, [Lensfun](https://lensfun.github.io) (LGPL-3.0) through lensfunpy,
+OpenCV, ONNX Runtime and Qt (PySide6). The AI models, lens measurements and film looks have their own licences, listed in
+[raw_developer/models](raw_developer/models/README.md). Names of films, cameras and lenses are trademarks of their owners and
+only say what a look or profile resembles; this project is not connected to them.

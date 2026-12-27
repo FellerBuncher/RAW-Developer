@@ -10,12 +10,13 @@ from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from raw_developer import sidecar, updater, vision
+from raw_developer import lens, looks, sidecar, updater, vision
 from raw_developer.gui import app as gui
 from raw_developer.gui import theme
 from raw_developer.gui.canvas import keep_ratio
 from raw_developer.gui.dialogs import ExportDialog, PreferencesDialog
 from raw_developer.gui.session import Session
+from raw_developer.lens import Optics
 from raw_developer.params import PARAMS, complete, defaults
 from raw_developer.store import ExportOptions, Store
 
@@ -323,3 +324,166 @@ def test_a_jpeg_that_was_handed_over_is_shown(window, shoot):
     window.open_path(shoot, shoot / "phone.jpg")
     until(lambda: window.session and window.session.path.name == "phone.jpg" and window.session.photo)
     assert len(window.photos) == 4
+
+
+def on_photo(w, x, y):
+    """Where a place of the untouched photo is in the canvas."""
+    return w.canvas._tool().view.map(QPointF(x, y)).toPoint()
+
+
+def drag(w, start, *stops, button=Qt.MouseButton.LeftButton):
+    QTest.mousePress(w.canvas, button, pos=start)
+    for p in stops:
+        QTest.mouseMove(w.canvas, p)
+    QTest.mouseRelease(w.canvas, button, pos=stops[-1] if stops else start)
+
+
+def test_gradient_mask_by_mouse(window):
+    side = window.side.local
+    window.change({"crop": [0.1, 0.1, 0.9, 0.9], "rotate": 90})
+    side.add("linear")
+    assert side.active and len(window.session.settings["masks"]) == 1
+    a = side.mask["a"]
+    drag(window, on_photo(window, *a), on_photo(window, 0.3, 0.5), on_photo(window, 0.4, 0.6))
+    assert np.allclose(side.mask["a"], (0.4, 0.6), atol=0.01)
+    before = window.canvas.whole["after"]
+    side.rows["exposure"].reset()
+    side.rows["exposure"].track._move(-4)
+    side.rows["exposure"].track.released.emit()
+    assert not side.active and window.session.settings["masks"][0]["values"]["exposure"] == -4
+    until(lambda: window.canvas.whole["after"] is not before)
+    window.undo()
+    window.undo()
+    assert side.mask["a"] == a or side.mask["values"].get("exposure", 0) == 0
+    while window.session.can_undo:
+        window.undo()
+    assert side.mask is None and not side.rows["exposure"].isVisibleTo(side)
+
+
+def test_brush_stroke_is_one_step_and_circle_can_be_resized(window):
+    side = window.side.local
+    side.add("brush")
+    points = [on_photo(window, x, 0.4) for x in (0.2, 0.3, 0.4, 0.5)]
+    drag(window, *points)
+    assert len(side.mask["strokes"]) == 1 and len(side.mask["strokes"][0]["points"]) == 4
+    window.undo()
+    assert side.mask["strokes"] == []
+    side.add("radial")
+    wide = side._handles()["wide"]
+    drag(window, on_photo(window, wide.x(), wide.y()), on_photo(window, 0.9, 0.5))
+    assert abs(side.mask["size"][0] - 0.4) < 0.01
+    assert side.list.count() == 2
+    window.side.crop.crop.click()
+    assert not side.active and window.canvas.crop is not None
+
+
+def test_healing_by_mouse(window):
+    side = window.side.local
+    window.side.crop.crop.click()
+    side.heal.click()
+    assert window.canvas.crop is None
+    drag(window, on_photo(window, 0.2, 0.2))
+    (x, y, r, sx, sy), = window.session.settings["spots"]
+    assert np.allclose((x, y), 0.2, atol=0.01) and (sx, sy) != (x, y)
+    drag(window, on_photo(window, sx, sy), on_photo(window, 0.4, 0.3))
+    assert np.allclose(window.session.settings["spots"][0][3:], (0.4, 0.3), atol=0.01)
+    drag(window, on_photo(window, x, y), button=Qt.MouseButton.RightButton)
+    assert window.session.settings["spots"] is None
+    QTest.keyClick(window, Qt.Key.Key_Escape)
+    until(lambda: not side.active)
+
+
+def test_subject_mask(window):
+    window.find("subject")
+    until(lambda: window.session.settings["masks"])
+    assert window.session.settings["masks"][0]["kind"] == "subject" and window.side.local.active
+
+
+def test_masks_are_not_copied_but_lens_is(window):
+    window.side.local.add("radial")
+    window.change({"lens": False, "contrast": 20})
+    window.copy_settings()
+    go(window, 1)
+    window.paste_settings()
+    s = window.session.settings
+    assert s["masks"] is None and s["lens"] is False and s["contrast"] == 20
+
+
+def test_choosing_a_lens_profile(window):
+    tools, photo = window.side.lens, window.session.photo
+    photo.optics = Optics("Canon", "Canon EOS 7D Mark II", "150-600mm F5-6.3 DG OS HSM | Sports 014", 600, 6.3)
+    window.side.show_photo(photo)
+    assert not tools.isHidden() and tools.list.currentText().startswith("No profile for")
+    before = window.canvas.whole["after"]
+    tools.list.setCurrentIndex(2)
+    tools.list.activated.emit(2)
+    assert lens.profile(photo.optics) == "Sigma 150-600mm f/5-6.3 DG OS HSM | C"
+    until(lambda: window.canvas.whole["after"] is not before)
+    assert not np.array_equal(photo.clean(window.session.settings), photo.pixels)
+
+
+def test_overexposure_and_focus_overlays(window):
+    canvas, side = window.canvas, window.side
+    canvas.focus = [[0.5, 0.5, 0.1, 0.1]]
+    red = lambda: sum((c := shot.pixelColor(x, y)).red() > 200 and c.green() < 90 and c.blue() < 90
+                      for x in range(0, shot.width(), 3) for y in range(0, shot.height(), 3))
+    window.change({"exposure": 3})
+    until(lambda: window.side.histogram.data is not None and window.side.histogram.data[:, 255].max() > 100)
+    shot = canvas.grab().toImage()
+    before = red()
+    side.clipping.click()
+    shot = canvas.grab().toImage()
+    assert red() > before + 100 and window.store.load_preferences().show_clipping
+    side.clipping.click()
+    side.focus.click()
+    middle = canvas.picture_rect().center()
+    left = canvas.picture_rect().width() * 0.05
+    shot = canvas.grab().toImage()
+    line = [shot.pixelColor(round(middle.x() - left) + i, round(middle.y())) for i in range(-2, 3)]
+    assert any(c.red() > 180 and c.green() < 120 for c in line)
+    side.focus.click()
+
+
+def test_better_sky_and_removal(window):
+    window.find("sky")
+    until(lambda: window.session.settings["masks"] or "no sky" in window.status.text())
+    masks = window.session.settings["masks"]
+    assert masks and masks[-1]["kind"] == "sky" and masks[-1]["values"] and not window.side.local.active
+    tool = window.side.local
+    tool.whole.setChecked(False)
+    tool.remover.click()
+    tool.locate()
+    where = lambda x, y: tool.view.map(QPointF(x, y))
+    tool.press(where(0.4, 0.4), False)
+    tool.move(where(0.45, 0.4))
+    window.canvas.grab()
+    tool.release(where(0.45, 0.42))
+    until(lambda: window.session.settings["removed"])
+    after = window.session.settings["masks"]
+    assert [m["values"] for m in after] == [m["values"] for m in masks]
+    tool.press(where(0.43, 0.41), True)
+    assert window.session.settings["removed"] is None
+
+
+def test_looks_by_kind_and_styles(window):
+    view = window.side.looks
+    window.change({"look": "film:Kodak Portra 400"})
+    assert view.kind.currentText().startswith("Colour film") and view.buttons["film:Kodak Portra 400"].isChecked()
+    until(lambda: view.sample is not None)
+    assert not view.buttons["film:Kodak Portra 400"].icon().isNull()
+    window.side.art.buttons["Oil paint"].click()
+    assert window.session.settings["art"] == "Oil paint"
+    window.reset(["art"])
+    assert window.side.art.buttons[None].isChecked()
+
+
+def test_what_a_lut_was_made_for_can_be_changed(window, tmp_path):
+    file = tmp_path / "Film VLog.cube"
+    file.write_text("LUT_3D_SIZE 2\n" + "\n".join(f"{r} {g} {b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)))
+    look = f"lut:{looks.add_lut(file)}"
+    window.side.looks.reload()
+    window.side.looks.show_choice(look)
+    assert "V-Log" in window.side.looks.buttons[look].toolTip()
+    window.change({"look": look})
+    window.side.looks._set_made_for(look, "")
+    assert looks.made_for(file.name) == "" and "ordinary" in window.side.looks.buttons[look].toolTip()

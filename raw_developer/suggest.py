@@ -14,9 +14,10 @@ import numpy as np
 
 from . import colour, pipeline, vision
 from .loader import Photo
-from .params import PARAMS, Settings, defaults
+from .params import LOCAL, PARAMS, Settings, defaults
 
 SMALL = 320            # long edge of the test renders
+COLOUR = ("vibrance", "saturation", "lum_blue", "sat_blue", "hue_blue", "hue_green", "sat_green", "lum_orange")
 TONE = ("exposure", "contrast", "highlights", "shadows", "whites", "blacks")
 
 
@@ -83,7 +84,7 @@ class Advisor:
 
     def __init__(self, photo: Photo, geometry: Settings | None = None):
         s = geometry or defaults()
-        pixels = pipeline.geometry(photo.pixels, s)
+        pixels = pipeline.geometry(photo, s)
         k = min(1.0, SMALL / max(pixels.shape[:2]))
         self.small = cv2.resize(pixels, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
         self.photo = photo
@@ -219,9 +220,29 @@ class Advisor:
         is_sky = sky > 0.2 and self.scene in ("aviation", "birds", "landscape", "architecture", "vehicles", "general")
         out["lum_blue"] = (-10.0, "deepens the blue sky") if is_sky else (0.0, "no blue sky")
         out["sat_blue"] = (6.0, "a slightly richer sky") if is_sky else (0.0, "no blue sky")
+        blue = (hue > 215) & (hue < 305) & (chroma > 12)
+        out["hue_blue"] = self._hue("hue_blue", blue, 256, 276, "the sky looks cyan", "the sky looks purple") if is_sky \
+            else (0.0, "no blue sky")
+        green = (hue > 95) & (hue < 170) & (chroma > 12) & (light > 10)
+        nature = green.mean() > 0.08 and self.scene not in ("sunset", "night", "stage", "food")
+        out["hue_green"] = self._hue("hue_green", green, 112, 145, "greens look yellow", "greens look blue") if nature \
+            else (0.0, "not much green")
+        strong = float(chroma[green].mean()) - 42 if nature else 0.0
+        out["sat_green"] = (max(-25.0, -strong * 1.5), "greens are too loud") if strong > 0 else (0.0, "greens are fine")
         face = self.scene == "portrait" and bool(self.seen.faces)
         out["lum_orange"] = (8.0, "lifts the skin a little") if face else (0.0, "no skin to protect")
         return out
+
+    def _hue(self, key: str, where: np.ndarray, lo: float, hi: float, low: str, high: str) -> tuple[float, str]:
+        """The value of a hue slider that brings these pixels (at least most of the way) to a natural hue."""
+        def mean(lab: np.ndarray) -> float:
+            return float(np.degrees(np.arctan2(lab[..., 2][where].mean(), lab[..., 1][where].mean())) % 360)
+        now = mean(self.lab)
+        if lo <= now <= hi:
+            return 0.0, "the hue is natural"
+        per_step = (mean(self._lab({key: 20.0})) - now) / 20
+        value = ((lo if now < lo else hi) - now) / per_step * 0.8 if abs(per_step) > 0.02 else 0.0
+        return float(np.clip(value, -40, 40)), low if now < lo else high
 
     def _presence(self, ev: float) -> dict[str, tuple[float, str]]:
         light = self._lab({"exposure": ev})[..., 0]
@@ -264,7 +285,7 @@ class Advisor:
             found["exposure"] = self._exposure()
         ev = found["exposure"][0] if "exposure" in found else current["exposure"]
         for group, make in ((TONE[1:], lambda: self._tone(ev)), (("temp", "tint"), self._balance),
-                            (("vibrance", "saturation", "lum_blue", "sat_blue", "lum_orange"), self._colour),
+                            (COLOUR, self._colour),
                             (("dehaze", "texture", "clarity"), lambda: self._presence(ev)),
                             (("noise", "noise_colour", "sharpen", "sharpen_mask"), self._detail)):
             if wanted.intersection(group):
@@ -310,6 +331,31 @@ class Advisor:
             start = mid - side * (0.5 + (mid - 0.5) * 0.25)  # stay a little off-centre, on the side it was
             place.append(float(np.clip(start, 0, 1 - side)))
         return [round(float(v), 4) for v in (place[0], place[1], place[0] + side, place[1] + side)]
+
+
+def better_sky(rgb: np.ndarray, sky: np.ndarray) -> tuple[Settings, str]:
+    """Slider changes for a mask of the sky, and what kind of sky it is. `rgb` is the photo as it looks now."""
+    small = cv2.resize(rgb, sky.shape[::-1], interpolation=cv2.INTER_AREA)
+    inside = sky >= min(0.6, float(sky.max()))
+    light, a, b = colour.to_lab(small.astype(np.float32) / 255)[inside].T
+    level, a, b = float(light.mean()), float(a.mean()), float(b.mean())
+    chroma, hue = float(np.hypot(a, b)), float(np.degrees(np.arctan2(b, a)) % 360)
+    burnt = float((light > 94).mean())
+    values = {"highlights": -20 - min(50, burnt * 200), "dehaze": 8.0, "clarity": 8.0}
+    if chroma > 9 and 215 < hue < 310:
+        kind = "blue sky: deeper and cleaner"
+        values |= {"exposure": np.clip((54 - level) / 22, -0.7, 0), "saturation": np.clip((38 / chroma - 1) * 45, 0, 30),
+                   "tint": np.clip((262 - hue) * 0.6, -14, 8)}
+    elif chroma > 14 and (hue < 105 or hue > 320):
+        kind = "warm sky: richer light"
+        values |= {"exposure": np.clip((58 - level) / 25, -0.6, 0), "vibrance": 25.0, "contrast": 10.0}
+    else:
+        kind = "grey sky: more shape in the clouds"
+        flat = float(light.std()) < 3                     # nothing in it to bring out but noise
+        values |= {"exposure": np.clip((62 - level) / 25, -0.6, 0), "temp": -6.0, "contrast": 8.0 if flat else 22.0,
+                   "clarity": 4.0 if flat else 24.0, "dehaze": 6.0 if flat else 18.0}
+    values["noise"] = 15.0                                # all this would lift the grain as well
+    return {k: LOCAL[k].clamp(float(v)) for k, v in values.items()}, kind
 
 
 def horizon_angle(rgb: np.ndarray) -> float:

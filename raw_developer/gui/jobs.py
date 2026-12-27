@@ -12,9 +12,9 @@ import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
-from .. import pipeline
+from .. import lens, pipeline
 from ..loader import Photo
-from ..params import GEOMETRY, Settings, defaults
+from ..params import SHAPE, Settings, defaults
 
 log = logging.getLogger(__name__)
 Rect = tuple[float, float, float, float]              # x0, y0, x1, y1 as fractions of the picture
@@ -34,7 +34,7 @@ class _Job(QRunnable):
     def run(self) -> None:
         try:
             result = self.work(self.signals.progress.emit) if self.with_progress else self.work()
-        except Exception as exc:  # noqa: BLE001 - reported to the user by the caller
+        except Exception as exc:
             log.warning("background job failed", exc_info=True)
             outcome, value = self.signals.failed, str(exc)
         else:
@@ -82,6 +82,17 @@ def to_qimage(rgb: np.ndarray) -> QImage:
     return QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
 
 
+def clipped(image: QImage) -> QImage:
+    """A transparent layer with red where the picture is burnt out and blue where the shadows are solid black."""
+    image = image.convertToFormat(QImage.Format.Format_RGB888)
+    w, h = image.width(), image.height()
+    rgb = np.frombuffer(image.constBits(), np.uint8).reshape(h, image.bytesPerLine())[:, :3 * w].reshape(h, w, 3)
+    layer = np.zeros((h, w, 4), np.uint8)                                          # blue, green, red, alpha
+    layer[(rgb <= 1).all(axis=2)] = (255, 90, 30, 255)
+    layer[(rgb >= 254).any(axis=2)] = (40, 30, 255, 255)
+    return QImage(layer.data, w, h, 4 * w, QImage.Format.Format_ARGB32).copy()
+
+
 @dataclass
 class RenderRequest:
     photo: Photo
@@ -103,7 +114,7 @@ class Rendered:
 
 
 def before_settings(s: Settings) -> Settings:
-    return defaults() | {k: s[k] for k in GEOMETRY}
+    return defaults() | {k: s[k] for k in SHAPE}
 
 
 class Renderer(QObject):
@@ -141,16 +152,17 @@ class Renderer(QObject):
                 request, self._next = self._next, None
             try:
                 result = self.render(request)
-            except Exception:  # noqa: BLE001 - keep the thread alive for the next request
+            except Exception:
                 log.exception("rendering failed")
                 continue
             if not self._stop:
                 self.rendered.emit(result)
 
     def _shaped(self, r: RenderRequest) -> np.ndarray:
-        key = (id(r.photo), r.cropped, *(repr(r.settings[k]) for k in sorted(GEOMETRY)))
+        s, optics = r.settings, r.photo.optics
+        key = (id(r.photo), r.cropped, optics and s["lens"] and lens.profile(optics), *(repr(s[k]) for k in sorted(SHAPE)))
         if self._cache is None or self._cache[0] != key:
-            self._cache = (key, pipeline.geometry(r.photo.pixels, r.settings, r.cropped))
+            self._cache = (key, pipeline.geometry(r.photo, s, r.cropped))
         return self._cache[1]
 
     def render(self, r: RenderRequest) -> Rendered:
@@ -164,7 +176,8 @@ class Renderer(QObject):
             part = cv2.resize(part, size, interpolation=cv2.INTER_AREA)
         else:
             k, part = 1.0, np.ascontiguousarray(part)
-        frame = pipeline.Frame((round(w * k), round(h * k)), (round(x0 * k), round(y0 * k)), r.photo.scale * k)
+        frame = pipeline.Frame((round(w * k), round(h * k)), (round(x0 * k), round(y0 * k)), r.photo.scale * k,
+                               r.photo.full_size, r.cropped)
 
         def develop(s: Settings) -> np.ndarray:
             return pipeline.render(part, s, r.photo.kelvin, r.photo.base_ev, frame)

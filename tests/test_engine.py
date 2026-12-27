@@ -1,11 +1,12 @@
 import io
+from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image, ImageCms
 
 from raw_developer import colour, looks, pipeline
-from raw_developer.loader import find_photos, load_photo, load_preview
+from raw_developer.loader import Photo, find_photos, load_photo, load_preview
 from raw_developer.params import PARAMS, changed, complete, defaults
 
 from .conftest import picture, write_dng
@@ -61,10 +62,12 @@ def test_every_slider_does_something_and_stays_valid(photo):
     base = develop(photo)
     needs = {"grade_shadows_hue": {"grade_shadows_sat": 50}, "grade_midtones_hue": {"grade_midtones_sat": 50},
              "grade_highlights_hue": {"grade_highlights_sat": 50}, "grade_balance": {"grade_shadows_sat": 80, "grade_highlights_sat": 80},
-             "sharpen_mask": {"sharpen": 100}, "look_amount": {"look": "Vivid"}}
+             "sharpen_mask": {"sharpen": 100}, "look_amount": {"look": "Vivid"},
+             "art_amount": {"art": "Oil paint"}, "art_detail": {"art": "Oil paint"},
+             "halation": {"exposure": 3}}
     colourful = {f"{part}_{c}" for part in ("hue", "sat", "lum") for c in ("orange", "yellow", "green", "purple", "magenta", "aqua")}
     for key, p in PARAMS.items():
-        if key == "angle" or key in colourful:
+        if key in ("angle", "distortion", "lens_light") or key in colourful:
             continue
         extra = needs.get(key, {})
         reference = develop(photo, **extra) if extra else base
@@ -90,10 +93,11 @@ def test_zoomed_region_matches_the_whole(photo):
 def test_geometry():
     img = np.zeros((40, 60, 3), np.float32)
     img[0, 0] = 1
-    right = pipeline.geometry(img, complete({"rotate": 90}))
+    photo = Photo(Path("x.jpg"), img, (60, 40), is_raw=False)
+    right = pipeline.geometry(photo, complete({"rotate": 90}))
     assert right.shape == (60, 40, 3) and right[0, -1, 0] == 1
-    assert pipeline.geometry(img, complete({"flip": True}))[0, -1, 0] == 1
-    assert pipeline.geometry(img, complete({"crop": [0, 0, 0.5, 0.5]})).shape == (20, 30, 3)
+    assert pipeline.geometry(photo, complete({"flip": True}))[0, -1, 0] == 1
+    assert pipeline.geometry(photo, complete({"crop": [0, 0, 0.5, 0.5]})).shape == (20, 30, 3)
     white = pipeline.straighten(np.ones((200, 300, 3), np.float32), 8)
     assert white.min() > 0.99                             # no empty corners
 

@@ -19,10 +19,11 @@ SHARPEN = {"off": 0.0, "standard": 0.35, "strong": 0.7}
 def develop(path: Path, s: Settings, space: str = "sRGB") -> np.ndarray:
     """The finished picture at full resolution, 8-bit RGB."""
     photo = load_photo(path, full=True)
-    pixels = pipeline.geometry(photo.pixels, s)
+    pixels = pipeline.geometry(photo, s)
     kelvin, base_ev = photo.kelvin, photo.base_ev
+    frame = pipeline.Frame((pixels.shape[1], pixels.shape[0]), photo=photo.full_size)
     del photo                                   # hundreds of megabytes
-    return pipeline.render(pixels, s, kelvin, base_ev, space=space)
+    return pipeline.render(pixels, s, kelvin, base_ev, frame, space)
 
 
 def _finish(rgb: np.ndarray, o: ExportOptions) -> Image.Image:

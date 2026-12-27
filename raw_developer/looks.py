@@ -1,6 +1,9 @@
 """Looks: the built-in filters and the LUTs you import. Both are 3D colour tables with an adjustable strength."""
 from __future__ import annotations
 
+import json
+import lzma
+import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +17,8 @@ from .params import Settings, complete
 
 GRID = 33
 MAX_GRID = 64
+FILM_GRID = 21
+FILMS = Path(__file__).parent / "models" / "films.xz"
 LUT_FILES = {".cube", ".png", ".tif", ".tiff"}         # .cube, or a HaldCLUT picture
 
 # A filter is an ordinary set of colour adjustments, baked into a table.
@@ -39,6 +44,21 @@ FILTERS: dict[str, Settings] = {
 }
 
 
+# Log video: colour space, light above which the logarithm starts, a, b, c, d of  c * log10(a * light + b) + d,
+# and slope and offset of the straight part below it. All as published by the makers.
+LOGS = {
+    "S-Log3": ("S-Gamut3.Cine", 0.01125, 1 / 0.19, 0.01 / 0.19, 261.5 / 1023, 420 / 1023, 76.2102946929 / 0.01125 / 1023, 95 / 1023),
+    "V-Log": ("V-Gamut", 0.01, 1, 0.00873, 0.241514, 0.598206, 5.6, 0.125),
+    "C-Log3": ("Cinema Gamut", 0.0126, 14.98325 / 0.9, 1, 0.36726845, 0.12240537, 1.9754798 / 0.9, 0.12512219),
+    "LogC3": ("ARRI Wide Gamut 3", 0.010591, 5.555556, 0.052272, 0.247190, 0.385537, 5.367655, 0.092809),
+    "F-Log": ("Rec2020", 0.00089, 0.555556, 0.009468, 0.344676, 0.790453, 8.735631, 0.092864),
+    "F-Log2": ("Rec2020", 0.000889, 5.555556, 0.064829, 0.245281, 0.384316, 8.799461, 0.092864),
+    "D-Log": ("D-Gamut", 0.0078, 0.9892, 0.0108, 0.256663, 0.584555, 6.025, 0.0929),
+}
+LOG_NAMES = {"S-Log3": r"s-?log-?3|sgamut3", "V-Log": r"\bv-?log\b|v-?gamut", "C-Log3": r"c-?log-?3|canon-?log-?3", "F-Log2": r"f-?log-?2",
+             "F-Log": r"\bf-?log\b", "D-Log": r"d-?log(?!-?m)|d-?gamut", "LogC3": r"log-?c|arri|alexa"}
+
+
 class LutError(Exception):
     pass
 
@@ -54,6 +74,37 @@ def imported() -> list[str]:
     return sorted((p.name for p in lut_dir().iterdir() if p.suffix.lower() in LUT_FILES), key=str.lower)
 
 
+def _made_for() -> dict[str, str]:
+    try:
+        return dict(json.loads((lut_dir() / "made-for.json").read_text("utf-8")))
+    except (OSError, ValueError):
+        return {}
+
+
+def made_for(name: str) -> str:
+    """The kind of log video an imported LUT expects; "" = ordinary pictures."""
+    return _made_for().get(name, "")
+
+
+def set_made_for(name: str, log: str) -> None:
+    (lut_dir() / "made-for.json").write_text(json.dumps(_made_for() | {name: log}, indent=1), "utf-8")
+    table.cache_clear()
+
+
+def _guess(source: Path) -> str:
+    """From the file name, or else the title in the file. "Rec709 to S-Log3" is the other way round."""
+    texts = [source.stem]
+    if source.suffix.lower() == ".cube":
+        with open(source, encoding="utf-8", errors="replace") as f:
+            texts += re.findall(r'(?m)^(?:TITLE|#)(.*)', f.read(2000))
+    for text in texts:
+        words = re.sub(r"[\s_.]+", "-", text.lower())
+        for log, pattern in LOG_NAMES.items():
+            if re.search(pattern, words) and not re.search(rf"to-?({pattern})", words):
+                return log
+    return ""
+
+
 def add_lut(source: Path) -> str:
     """Check a LUT file and copy it into the app's own folder."""
     read_lut(source)
@@ -62,6 +113,7 @@ def add_lut(source: Path) -> str:
         target, n = target.with_name(f"{source.stem} {n}{source.suffix}"), n + 1
     if not target.exists():
         shutil.copyfile(source, target)
+        set_made_for(target.name, _guess(source))
     return target.name
 
 
@@ -71,7 +123,23 @@ def remove_lut(name: str) -> None:
 
 
 def title(look: str) -> str:
-    return Path(look[4:]).stem if look.startswith("lut:") else look
+    return Path(look[4:]).stem if look.startswith("lut:") else look.removeprefix("film:")
+
+
+@lru_cache(maxsize=1)
+def _films() -> tuple[dict[str, list[str]], dict[str, np.ndarray]]:
+    """The film simulations that come with the app: names per group, and their tables (see tools/build_film_looks.py)."""
+    head, data = lzma.decompress(FILMS.read_bytes()).split(b"\n", 1)
+    groups = json.loads(head)
+    steps = np.frombuffer(data, np.uint8).reshape(-1, 3, FILM_GRID, FILM_GRID, FILM_GRID)
+    tables = np.cumsum(steps, axis=4, dtype=np.uint8).transpose(0, 2, 3, 4, 1)
+    return groups, dict(zip((n for names in groups.values() for n in names), tables))
+
+
+def groups() -> dict[str, list[str]]:
+    """Every look there is, by kind."""
+    films = {group: [f"film:{n}" for n in names] for group, names in _films()[0].items()}
+    return {"Basic": list(FILTERS), **films, "Your LUTs": [f"lut:{n}" for n in imported()]}
 
 
 @lru_cache(maxsize=24)
@@ -79,17 +147,35 @@ def table(look: str) -> np.ndarray | None:
     """Colour table [red, green, blue] -> rgb of "Vivid" or "lut:Film.cube"; None when it no longer exists."""
     if look in FILTERS:
         return _bake(FILTERS[look])
+    if look.startswith("film:"):
+        film = _films()[1].get(look[5:])
+        return None if film is None else film.astype(np.float32) / 255
     if look.startswith("lut:"):
         try:
-            return read_lut(lut_dir() / Path(look[4:]).name)
+            name = Path(look[4:]).name
+            lut, log = read_lut(lut_dir() / name), made_for(name)
+            return _for_pictures(lut, log) if log in LOGS else lut
         except (LutError, OSError):
             return None
     return None
 
 
-def _identity(n: int) -> np.ndarray:
-    axis = np.linspace(0, 1, n, dtype=np.float32)
+def _for_pictures(lut: np.ndarray, log: str) -> np.ndarray:
+    """Turn a table for log video into one for finished pictures, by making log video of every colour first."""
+    space, start, a, b, c, d, slope, offset = LOGS[log]
+    seen = colour.decode_srgb(_identity(MAX_GRID))
+    light = seen / (1 - 0.83 * seen ** 2)                 # white becomes five stops above grey again, as in the scene
+    light = light @ (np.linalg.inv(colour.rgb_to_xyz(space)) @ colour.rgb_to_xyz("sRGB")).T
+    video = np.where(light > start, c * np.log10(np.maximum(a * light + b, 1e-6)) + d, slope * light + offset)
+    return sample(lut, video).astype(np.float32)
+
+
+def lattice(axis: np.ndarray) -> np.ndarray:
     return np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1)
+
+
+def _identity(n: int) -> np.ndarray:
+    return lattice(np.linspace(0, 1, n, dtype=np.float32))
 
 
 def _bake(partial: Settings) -> np.ndarray:
@@ -100,16 +186,15 @@ def _bake(partial: Settings) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ reading files
-def read_lut(path: Path) -> np.ndarray:
+def read_lut(path: Path, full: bool = False) -> np.ndarray:
     try:
         lut = _read_cube(path) if path.suffix.lower() == ".cube" else _read_hald(path)
     except (ValueError, IndexError, OSError) as exc:
         raise LutError(f"{path.name} is not a LUT this app can read ({exc})") from exc
     if not np.isfinite(lut).all():
         raise LutError(f"{path.name} contains invalid numbers")
-    if len(lut) > MAX_GRID:
-        keep = np.linspace(0, len(lut) - 1, MAX_GRID)
-        lut = _sample(lut, np.stack(np.meshgrid(keep, keep, keep, indexing="ij"), axis=-1) / (len(lut) - 1))
+    if len(lut) > MAX_GRID and not full:
+        lut = sample(lut, _identity(MAX_GRID))
     return np.clip(lut, 0, 1).astype(np.float32)
 
 
@@ -139,7 +224,7 @@ def _read_cube(path: Path) -> np.ndarray:
         axis = np.linspace(0, 1, size)
         return np.stack([np.interp(grid[..., c], axis, data[:, c]) for c in range(3)], axis=-1)
     lut = data.reshape(size, size, size, 3).transpose(2, 1, 0, 3)          # in the file red changes fastest
-    return lut if (lo == 0).all() and (hi == 1).all() else _sample(lut, grid)
+    return lut if (lo == 0).all() and (hi == 1).all() else sample(lut, grid)
 
 
 def _read_hald(path: Path) -> np.ndarray:
@@ -152,7 +237,7 @@ def _read_hald(path: Path) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ applying
-def _sample(lut: np.ndarray, rgb: np.ndarray) -> np.ndarray:
+def sample(lut: np.ndarray, rgb: np.ndarray) -> np.ndarray:
     """Trilinear lookup for a handful of colours."""
     n = len(lut)
     p = np.clip(rgb, 0, 1) * (n - 1)

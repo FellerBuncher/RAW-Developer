@@ -28,7 +28,6 @@ class Release:
     version: str
     url: str                 # the installer
     sha256: str
-    notes: str = ""
     page: str = PAGE
 
 
@@ -51,8 +50,7 @@ def latest(timeout: float = 8) -> Release | None:
         return None
     digest = asset.get("digest") or ""
     return Release(data.get("tag_name", "0"), asset["browser_download_url"],
-                   digest.removeprefix("sha256:") if digest.startswith("sha256:") else "",
-                   data.get("body") or "", data.get("html_url") or PAGE)
+                   digest.removeprefix("sha256:") if digest.startswith("sha256:") else "", data.get("html_url") or PAGE)
 
 
 def check(current: str) -> Release | None:

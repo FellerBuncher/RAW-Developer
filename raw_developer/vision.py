@@ -1,7 +1,8 @@
-"""What is in the picture: CLIP (from Hugging Face) for the scene and a visual fingerprint, YuNet for faces.
+"""What is in the picture: CLIP (from Hugging Face) for the scene and a visual fingerprint, YuNet for faces,
+two small networks for the subject and the sky, and MI-GAN to paint what is behind a removed object.
 
-Both run on this PC through onnxruntime / OpenCV. The installer contains the models; when running from source,
-CLIP is downloaded once and checked against a fixed hash.
+All run on this PC through onnxruntime / OpenCV. The installer contains them; when running from source, CLIP is
+downloaded once and checked against a fixed hash.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import threading
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 import cv2
@@ -114,6 +115,76 @@ def find_faces(rgb: np.ndarray) -> list[tuple[float, float, float, float]]:
     _, found = net.detect(small)
     boxes = [] if found is None else [f[:4] / np.array([*size, *size]) for f in found]
     return [(float(x), float(y), float(x + bw), float(y + bh)) for x, y, bw, bh in boxes if bh > 0.04]
+
+
+@cache
+def _network(name: str):
+    import onnxruntime as ort
+    return ort.InferenceSession(str(MODELS / name), providers=["CPUExecutionProvider"])
+
+
+def _find(network: str, rgb: np.ndarray, mean=0.0, std=1.0) -> np.ndarray:
+    """What one of the two finders makes of a picture: a map of 320 x 320."""
+    small = cv2.resize(rgb, (320, 320), interpolation=cv2.INTER_AREA).astype(np.float32) / max(1, rgb.max())
+    x = ((small - mean) / std).transpose(2, 0, 1)[None].astype(np.float32)
+    with _lock:
+        return _network(network).run(None, {"input.1": x})[0][0, 0]
+
+
+def _follow_edges(found: np.ndarray, rgb: np.ndarray) -> np.ndarray:
+    """A rough map with edges that follow the picture (guided filter)."""
+    k = min(1.0, 800 / max(rgb.shape[:2]))
+    guide = cv2.cvtColor(cv2.resize(rgb, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    mask = cv2.resize(found, guide.shape[::-1], interpolation=cv2.INTER_CUBIC)
+    mean = lambda v: cv2.blur(v, (13, 13))
+    a = (mean(guide * mask) - mean(guide) * mean(mask)) / (mean(guide * guide) - mean(guide) ** 2 + 1e-4)
+    return np.clip((mean(a) * guide + mean(mean(mask) - a * mean(guide)) - 0.15) / 0.7, 0, 1)
+
+
+def _subject(rgb: np.ndarray) -> np.ndarray:
+    found = _find("u2netp.onnx", rgb, (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
+    return (found - found.min()) / max(1e-6, float(np.ptp(found)))
+
+
+def outline(rgb: np.ndarray) -> np.ndarray:
+    """Where the subject of an 8-bit picture is, 0..1."""
+    return _follow_edges(_subject(rgb), rgb)
+
+
+def around(rgb: np.ndarray) -> np.ndarray:
+    """The air close to the subject, and a little of the subject itself, 0..1: where an aircraft makes condensation."""
+    seen = outline(rgb)
+    subject = (seen > 0.4).astype(np.float32)
+    h, w = subject.shape
+    reach = 0.02 * w + 0.12 * float(np.sqrt(subject.sum()))
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * round(reach) + 1,) * 2)
+    return np.clip(cv2.GaussianBlur(cv2.dilate(subject, disc), (0, 0), reach / 2), 0, 1) * (1 - 0.6 * seen)       # gently on the skin
+
+
+def sky(rgb: np.ndarray) -> np.ndarray | None:
+    """Where the sky is, 0..1, or None when there is none."""
+    found, subject = _find("sky.onnx", rgb), _subject(rgb)
+    found = found * (1 - subject * np.clip((1 - found) / 0.1, 0, 1))         # faint aircraft and birds are not sky
+    small = cv2.resize(rgb, (320, 320), interpolation=cv2.INTER_AREA).astype(np.float32)
+    rough = np.abs(small - cv2.GaussianBlur(small, (0, 0), 4)).max(axis=2)
+    rest = subject < 0.2
+    known, doubt = found > 0.8, found > 0.02
+    if known.mean() < 0.1 and rest[:20].mean() > 0.6 and np.percentile(rough[rest], 80) < 4:
+        known, doubt = rest, True                                            # a plain grey sky can go unnoticed
+    # Where the network hesitates: smooth parts with the colour of the sky beside them are sky as well.
+    near = cv2.GaussianBlur(np.dstack([small * known[..., None], known]).astype(np.float32), (0, 0), 40)
+    away = np.abs(small - near[..., :3] / np.maximum(near[..., 3:], 1e-3)).max(axis=2) + rough
+    alike = np.clip((22 - away) / 10, 0, 1) * (1 - subject) * doubt
+    found = np.maximum(found, alike.astype(np.float32))
+    return _follow_edges(found, rgb) if found.mean() > 0.02 else None
+
+
+def fill(rgb: np.ndarray, hole: np.ndarray) -> np.ndarray:
+    """An 8-bit picture with the hole painted in from its surroundings (MI-GAN)."""
+    x = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None])
+    with _lock:
+        out = _network("migan.onnx").run(None, {"image": x, "mask": np.where(hole, 0, 255).astype(np.uint8)[None, None]})[0]
+    return out[0].transpose(1, 2, 0)
 
 
 def look(rgb: np.ndarray) -> Seen:

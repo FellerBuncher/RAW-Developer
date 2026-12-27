@@ -1,7 +1,7 @@
 """Every adjustment the app knows: one table drives the sliders, the AI, presets and the learning."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 COLOURS = ("red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta")
@@ -30,9 +30,10 @@ class Param:
 
 
 PANELS = {
-    "light": "Light", "colour": "Colour", "presence": "Presence", "looks": "Filters & LUTs", "curve": "Tone curve",
+    "light": "Light", "colour": "Colour", "presence": "Presence", "masks": "Masks & healing",
+    "looks": "Filters & LUTs", "art": "Artistic", "curve": "Tone curve",
     "mixer": "Colour mixer", "grading": "Colour grading", "detail": "Detail",
-    "effects": "Effects", "geometry": "Crop & straighten",
+    "effects": "Effects", "geometry": "Crop & lens",
 }
 
 _MIXER = [Param(f"{part}_{c}", c.capitalize(), "mixer", ai=(part, c) in {("sat", "blue"), ("lum", "blue"), ("lum", "orange")},
@@ -57,6 +58,8 @@ PARAMS: dict[str, Param] = {p.key: p for p in [
     Param("saturation", "Saturation", "colour"),
     Param("texture", "Texture", "presence", tip="Fine detail"),
     Param("clarity", "Clarity", "presence", tip="Local contrast"),
+    Param("vapour", "Vapour", "presence", 0, 100, 0, ai=False,
+          tip="Brings out condensation over wings, vortices, mist and smoke"),
     Param("dehaze", "Dehaze", "presence", tip="Right: cut through haze, left: add mist"),
     *_MIXER,
     *_GRADING,
@@ -68,15 +71,34 @@ PARAMS: dict[str, Param] = {p.key: p for p in [
     Param("noise_colour", "Colour noise", "detail", 0, 100, 25),
     Param("vignette", "Vignette", "effects", tip="Left: darker corners"),
     Param("grain", "Grain", "effects", 0, 100, 0, ai=False),
+    Param("art_amount", "Style strength", "art", 0, 100, 100, ai=False),
+    Param("art_detail", "Style detail", "art", 0, 100, 50, ai=False, tip="Left: broad strokes, right: fine ones"),
+    Param("blur", "Lens blur", "art", 0, 100, 0, ai=False, group="Finishing",
+          tip="Out of focus. In an inverted subject mask it blurs only the background"),
+    Param("glow", "Glow", "art", 0, 100, 0, ai=False, tip="Dreamy light over the bright parts"),
+    Param("halation", "Halation", "art", 0, 100, 0, ai=False, tip="The red edge film gives to lights"),
+    Param("fade", "Fade", "art", 0, 100, 0, ai=False, tip="An old print without deep blacks"),
+    Param("leak", "Light leak", "art", 0, 100, 0, ai=False),
+    Param("border", "Border", "art", ai=False, tip="Left: black, right: white"),
     Param("angle", "Straighten", "geometry", -15, 15, 0, 0.1, 1, tip="In degrees"),
+    Param("distortion", "Distortion", "geometry", ai=False, group="Lens by hand", tip="Right: straighten lines that bulge out"),
+    Param("lens_light", "Dark corners", "geometry", ai=False, group="Lens by hand", tip="Right: brighten the corners"),
 ]}
 
 # Settings that are not sliders.
 EXTRAS: dict[str, Any] = {
-    "look": None, "bw": False, "crop": None, "rotate": 0, "flip": False,
+    "look": None, "art": None, "bw": False, "crop": None, "rotate": 0, "flip": False, "lens": True, "masks": None, "spots": None,
+    "removed": None,
     "curve": None, "curve_r": None, "curve_g": None, "curve_b": None,
 }
-GEOMETRY = {"crop", "rotate", "flip", "angle"}      # belong to one photo: not in presets or copy/paste
+ONE_PHOTO = {"crop", "rotate", "flip", "angle", "masks", "spots", "removed"}       # never copied to another photo
+LENS = {"lens", "distortion", "lens_light"}         # copied, but not in presets
+SHAPE = (ONE_PHOTO | LENS) - {"masks"}              # what happens before developing
+NO_AI = {"look_amount", "vapour", "distortion", "lens_light"} | {k for k, p in PARAMS.items() if p.panel == "art"}
+# What a mask can change. Its sliders start at 0 and are added to those of the photo.
+LOCAL = {k: replace(PARAMS[k], lo=-abs(PARAMS[k].hi), default=0) for k in (
+    "exposure", "contrast", "highlights", "shadows", "whites", "blacks", "temp", "tint", "vibrance", "saturation",
+    "texture", "clarity", "vapour", "dehaze", "sharpen", "noise", "blur", "glow")}
 
 Settings = dict[str, Any]
 

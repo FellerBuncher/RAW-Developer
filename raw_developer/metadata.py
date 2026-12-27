@@ -8,6 +8,8 @@ from pathlib import Path
 import rawpy
 from PIL import Image
 
+from .lens import Optics
+
 EXIF_IFD, GPS_IFD = 0x8769, 0x8825
 MAIN = {0x010E, 0x010F, 0x0110, 0x0132, 0x013B, 0x8298}      # description, make, model, date, artist, copyright
 SKIP = {0x927C, 0xA005, 0xA002, 0xA003, 0xA001, 0x9286}      # maker note, interoperability, size, colour space, comment
@@ -52,12 +54,59 @@ def _source(path: Path) -> tuple[Image.Exif, dict, dict]:
     return exif, dict(exif.get_ifd(EXIF_IFD)), dict(exif.get_ifd(GPS_IFD))
 
 
+def optics(path: Path, raw: rawpy.RawPy) -> Optics:
+    """Camera and lens for the lens correction; LibRaw fills in what the EXIF does not say."""
+    try:
+        main, d, _ = _source(path)
+    except Exception:
+        main, d = {}, {}
+    maker, camera, name = (str(v or "").strip("\0 ") for v in (main.get(0x010F), main.get(0x0110), d.get(0xA434) or raw.lens.model))
+    return Optics(maker, camera, name, float(d.get(0x920A) or raw.other.focal_length or 0), float(d.get(0x829D) or raw.other.aperture or 0))
+
+
+def _canon_af(path: Path) -> tuple[int, ...] | None:
+    """Canon's own block about the autofocus, as 16-bit numbers."""
+    with open(path, "rb") as f:
+        data = f.read(4 << 20)
+    cr3 = data[4:8] == b"ftyp"
+    if cr3:                                         # there the maker note is a small TIFF of its own
+        data = data[data.index(b"CMT3") + 4:]
+    end = "<" if data[:2] == b"II" else ">"
+    number = lambda at: struct.unpack_from(end + "I", data, at)[0]
+
+    def table(at: int) -> dict[int, int]:
+        """Where the value of each tag is."""
+        count = struct.unpack_from(end + "H", data, at)[0]
+        return {struct.unpack_from(end + "H", data, at + 2 + 12 * i)[0]: at + 10 + 12 * i for i in range(count)}
+    note = table(number(4))
+    if not cr3:
+        note = table(number(table(number(note[EXIF_IFD]))[0x927C]))
+    at = note.get(0x26)
+    return struct.unpack_from(f"{end}{number(at - 4)}h", data, number(at)) if at else None
+
+
+def focus_points(path: Path, flip: int = 0) -> list[list[float]]:
+    """Where the camera focused: centre, width and height in fractions of the photo. Canon only, otherwise empty."""
+    try:
+        d = _canon_af(path)
+        n, wide, high = d[2], d[6] & 0xFFFF, d[7] & 0xFFFF
+        sizes_x, sizes_y, xs, ys = (d[8 + i * n:8 + (i + 1) * n] for i in range(4))
+        bits = d[8 + 4 * n:8 + 4 * n + (n + 15) // 16]
+        points = [[0.5 + xs[i] / wide, 0.5 - ys[i] / high, sizes_x[i] / wide, sizes_y[i] / high]
+                  for i in range(n) if bits[i // 16] >> (i % 16) & 1]
+    except (OSError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError, struct.error):
+        return []
+    turned = {3: lambda x, y, w, h: [1 - x, 1 - y, w, h], 5: lambda x, y, w, h: [y, 1 - x, h, w],
+              6: lambda x, y, w, h: [1 - y, x, h, w]}.get(flip)
+    return [turned(*p) for p in points] if turned else points
+
+
 def for_export(path: Path, location: bool = False) -> Image.Exif:
     """EXIF for the exported JPEG; empty when the file has none we can read."""
     out = Image.Exif()
     try:
         main, details, gps = _source(path)
-    except Exception:  # noqa: BLE001 - missing camera data must never stop an export
+    except Exception:
         main, details, gps = Image.Exif(), {}, {}
     for tag in MAIN:
         if main.get(tag) not in (None, ""):
@@ -73,7 +122,7 @@ def summary(path: Path) -> dict[str, str]:
     """Camera, lens and exposure in words, for the info line."""
     try:
         main, d, _ = _source(path)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
     shutter = float(d.get(0x829A) or 0)
     return {k: v for k, v in {

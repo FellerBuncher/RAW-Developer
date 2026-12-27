@@ -1,11 +1,12 @@
 """The big picture: zooming, panning, before/after and the crop tool."""
 from __future__ import annotations
 
+import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import QWidget
 
-from .jobs import Rect, Rendered
+from .jobs import Rect, Rendered, clipped
 from .theme import MUTED, Colours
 
 MAX_ZOOM = 4.0
@@ -26,6 +27,10 @@ class Canvas(QWidget):
         self.message = ""
         self.compare = "after"                   # after, before, split
         self.split = 0.5
+        self.tool = None                         # the LocalView: draws and takes clicks while it is active
+        self.show_clipping = self.show_focus = False
+        self._clipped: dict[int, QImage] = {}    # per picture on screen
+        self.placement = np.eye(3)               # fractions of the untouched photo -> of what is shown
         self._settle = QTimer(self, singleShot=True, interval=90)
         self._settle.timeout.connect(self.view_changed)
         self.clear()
@@ -38,6 +43,7 @@ class Canvas(QWidget):
         self.whole: dict[str, QImage | None] = {}
         self.detail: dict[str, QImage | None] = {}
         self.detail_area: Rect = WHOLE
+        self.focus: list[list[float]] = []       # in fractions of the untouched photo
         self.crop: list[float] | None = None     # set while the crop tool is open
         self.ratio: float | None = None          # width / height the crop must keep, in photo pixels
         self._grab: tuple | None = None
@@ -75,6 +81,18 @@ class Canvas(QWidget):
     def _to_photo(self, pos: QPointF) -> QPointF:
         r = self.picture_rect()
         return QPointF((pos.x() - r.x()) / max(1.0, r.width()), (pos.y() - r.y()) / max(1.0, r.height()))
+
+    def place_tool(self) -> None:
+        r, m = self.picture_rect(), self.placement
+        photo = QTransform(m[0, 0], m[1, 0], m[0, 1], m[1, 1], m[0, 2], m[1, 2])
+        self.tool.place(photo * QTransform(r.width(), 0, 0, r.height(), r.x(), r.y()), r)
+
+    def _tool(self):
+        """The tool for masks and healing, when it is in use."""
+        if not self.tool or not self.tool.active or not self.full[0]:
+            return None
+        self.place_tool()
+        return self.tool
 
     # ------------------------------------------------------------------ content
     def show_render(self, result: Rendered) -> None:
@@ -153,17 +171,41 @@ class Canvas(QWidget):
             self._draw(q, r, side)
             if side == "before":
                 self._label(q, "Before", QPointF(max(0.0, r.left()) + 12, max(0.0, r.top()) + 12))
+        if self.show_focus and self.focus:
+            self._draw_focus(q)
         if self.crop is not None:
             self._draw_crop(q, r)
+        elif tool := self._tool():
+            tool.paint(q)
 
     def _draw(self, q: QPainter, r: QRectF, side: str) -> None:
         image = self.whole.get(side) or self.whole.get("after") or self.whole.get("before")
         if image:
-            q.drawImage(r, image)
+            self._picture(q, r, image)
         sharp = self.detail.get(side)
         if sharp and self.zoom:
             x0, y0, x1, y1 = self.detail_area
-            q.drawImage(QRectF(r.x() + x0 * r.width(), r.y() + y0 * r.height(), (x1 - x0) * r.width(), (y1 - y0) * r.height()), sharp)
+            area = QRectF(r.x() + x0 * r.width(), r.y() + y0 * r.height(), (x1 - x0) * r.width(), (y1 - y0) * r.height())
+            self._picture(q, area, sharp)
+
+    def _picture(self, q: QPainter, area: QRectF, image: QImage) -> None:
+        q.drawImage(area, image)
+        if self.show_clipping:
+            shown = {i.cacheKey(): i for i in (*self.whole.values(), *self.detail.values()) if i}
+            self._clipped = {k: v for k, v in self._clipped.items() if k in shown}
+            key = image.cacheKey()
+            if key not in self._clipped:
+                self._clipped[key] = clipped(image)
+            q.drawImage(area, self._clipped[key])
+
+    def _draw_focus(self, q: QPainter) -> None:
+        self.place_tool()
+        q.setBrush(Qt.BrushStyle.NoBrush)
+        for x, y, w, h in self.focus:
+            box = self.tool.view.map(QPolygonF(QRectF(x - w / 2, y - h / 2, w, h)))
+            for colour, width in (("#000000", 3.5), ("#ff3b30", 1.8)):              # visible on any picture
+                q.setPen(QPen(QColor(colour), width))
+                q.drawPolygon(box)
 
     def _split_x(self) -> float:
         r = self.picture_rect()
@@ -236,9 +278,12 @@ class Canvas(QWidget):
 
     # ------------------------------------------------------------------ mouse and window
     def mousePressEvent(self, e) -> None:
-        if not self.full[0] or e.button() not in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
+        left, pos = e.button() == Qt.MouseButton.LeftButton, e.position()
+        if (left or e.button() == Qt.MouseButton.RightButton) and (tool := self._tool()) and tool.press(pos, not left):
+            self._grab = ("tool",)
             return
-        pos = e.position()
+        if not self.full[0] or not (left or e.button() == Qt.MouseButton.MiddleButton):
+            return
         if self.crop is not None:
             handle = self._crop_handle(pos)
             self._grab = (handle, self._to_photo(pos), tuple(self.crop)) if handle else None
@@ -250,8 +295,12 @@ class Canvas(QWidget):
 
     def mouseMoveEvent(self, e) -> None:
         pos = e.position()
+        if (tool := self._tool()) and (self._grab is None or self._grab[0] == "tool"):
+            tool.move(pos)
         if self._grab is None:
             self._show_cursor(pos)
+        elif self._grab[0] == "tool":
+            pass
         elif self.crop is not None:
             self._drag_crop(pos)
         elif self._grab[0] == "split":
@@ -269,7 +318,9 @@ class Canvas(QWidget):
 
     def _show_cursor(self, pos: QPointF) -> None:
         shape = Qt.CursorShape.ArrowCursor
-        if self.crop is not None:
+        if self._tool():
+            shape = Qt.CursorShape.CrossCursor
+        elif self.crop is not None:
             shape = {(-1, -1): Qt.CursorShape.SizeFDiagCursor, (1, 1): Qt.CursorShape.SizeFDiagCursor,
                      (1, -1): Qt.CursorShape.SizeBDiagCursor, (-1, 1): Qt.CursorShape.SizeBDiagCursor,
                      (0, 0): Qt.CursorShape.SizeAllCursor, (-1, 0): Qt.CursorShape.SizeHorCursor,
@@ -282,13 +333,15 @@ class Canvas(QWidget):
         self.setCursor(shape)
 
     def mouseReleaseEvent(self, e) -> None:
-        if self._grab is not None and self.crop is not None:
+        if self._grab == ("tool",):
+            self.tool.release(e.position())
+        elif self._grab is not None and self.crop is not None:
             self.crop_changed.emit(self.crop, True)
         self._grab = None
         self._show_cursor(e.position())
 
     def mouseDoubleClickEvent(self, e) -> None:
-        if self.full[0] and self.crop is None and e.button() == Qt.MouseButton.LeftButton:
+        if self.full[0] and self.crop is None and not self._tool() and e.button() == Qt.MouseButton.LeftButton:
             self.toggle_zoom(e.position())
 
     def wheelEvent(self, e) -> None:

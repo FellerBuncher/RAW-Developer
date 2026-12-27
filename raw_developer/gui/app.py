@@ -31,12 +31,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import looks, metadata, pipeline, sidecar, vision
+from .. import local, looks, metadata, pipeline, sidecar, vision
 from ..export import export
 from ..loader import IMAGE_EXTENSIONS, Photo, find_photos, load_photo, load_preview
-from ..params import GEOMETRY, PARAMS, Settings, complete, defaults
+from ..params import LENS, NO_AI, ONE_PHOTO, PARAMS, Settings, complete, defaults, in_panel
 from ..store import Store, photo_key
-from ..suggest import Advice, Advisor
+from ..suggest import Advice, Advisor, better_sky
 from ..tags import TagIndex
 from . import theme
 from .canvas import WHOLE, Canvas, keep_ratio
@@ -50,6 +50,7 @@ from .updates import Updates
 
 WELCOME = "Open a folder with RAW photos, or drop one here"
 KEEP_PHOTOS = 4
+ART = {"art", *(p.key for p in in_panel("art"))}
 
 
 class MainWindow(QMainWindow):
@@ -151,12 +152,27 @@ class MainWindow(QMainWindow):
         """The parts of the side panel that are new after every rebuild."""
         self.side.looks.import_wanted.connect(self.import_luts)
         self.side.looks.remove_wanted.connect(self.remove_lut)
+        self.side.lens.chosen.connect(self.refresh)
+        tool = self.canvas.tool = self.side.local
+        tool.locate = self.canvas.place_tool
+        tool.redraw.connect(self.canvas.update)
+        tool.started.connect(lambda: self.side.crop.crop.setChecked(False))
+        tool.find_wanted.connect(self.find)
+        tool.removal_wanted.connect(self.remove_object)
+        tool.spot_wanted.connect(self.heal_spot)
+        self.side.overlays.connect(self._overlays)
+        self.canvas.show_clipping, self.canvas.show_focus = self.prefs.show_clipping, self.prefs.show_focus
         crop = self.side.crop
         crop.toggled.connect(self._crop_mode)
         crop.ratio_changed.connect(self._crop_ratio)
         crop.turn.connect(lambda clockwise: self.session and self.change(self.session.turned(clockwise)))
         crop.mirror.connect(lambda: self.session and self.change(self.session.mirrored()))
         crop.suggest.connect(self.suggest_crop)
+
+    def _overlays(self, clipping: bool, focus: bool) -> None:
+        self.prefs.show_clipping, self.prefs.show_focus = self.canvas.show_clipping, self.canvas.show_focus = clipping, focus
+        self.store.save_preferences(self.prefs)
+        self.canvas.update()
 
     def _shortcuts(self) -> None:
         def typing() -> bool:
@@ -177,7 +193,11 @@ class MainWindow(QMainWindow):
         for keys, action in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo),
                              ("Ctrl+C", self.copy_settings), ("Ctrl+V", self.paste_settings), ("A", lambda: self.ask_ai(None)),
                              ("\\", self.top.before.click), ("Y", self.top.split.click), ("Z", self.canvas.toggle_zoom),
-                             ("R", self.side.crop.crop.click), ("PgUp", lambda: self.strip.step(-1)),
+                             ("R", lambda: self.side.crop.crop.click()),
+                             ("J", lambda: self.side.clipping.click()), ("F", lambda: self.side.focus.click()),
+                             ("H", lambda: self.side.local.heal.click()),
+                             ("X", lambda: self.side.local.remover.click()), ("Esc", lambda: self.side.local.stop()),
+                             ("PgUp", lambda: self.strip.step(-1)),
                              ("PgDown", lambda: self.strip.step(1))):
             add(keys, action)
         QApplication.instance().focusChanged.connect(lambda *_: [s.setEnabled(not typing()) for s in plain])
@@ -301,6 +321,7 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             return self.say(str(exc))
         session = self.session = Session(path, settings, touched)
+        self.side.local.stop()
         if self.side.crop.crop.isChecked():
             self.side.crop.crop.setChecked(False)
         self.canvas.clear("Loading…")
@@ -329,7 +350,8 @@ class MainWindow(QMainWindow):
         if self.session is not session:
             return
         session.photo = photo
-        self.side.show_kelvin(photo.kelvin if photo.is_raw else None)
+        self.side.show_photo(photo)
+        self.canvas.focus = photo.focus
         self._show_buttons()
         self.refresh()
         self._sample_timer.start()
@@ -368,6 +390,7 @@ class MainWindow(QMainWindow):
         c = self.canvas
         cropping = c.crop is not None
         c.set_full(s.picture_size(cropped=not cropping))
+        c.placement = pipeline.placement(s.photo.full_size, s.settings, not cropping)
         area, scale = c.visible(), c.scale()
         photo = s.photo
         if scale > photo.scale * 1.05:
@@ -417,13 +440,12 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def _draw_samples(self) -> None:
-        """Small versions of the photo for the looks panel."""
+        """A small version of the photo for the looks and styles."""
         s = self.session
-        if not s or not s.photo or "looks" in self.prefs.collapsed or "looks" in self.prefs.hidden_panels:
+        if not s or not s.photo or {"looks", "art"} <= {*self.prefs.collapsed, *self.prefs.hidden_panels}:
             return
-        photo, settings = s.photo, s.settings | {"look": None, "vignette": 0, "grain": 0, "sharpen": 0}
-
-        self.jobs.run(lambda: small_render(photo, settings, 132), lambda rgb: self.session is s and self.side.looks.show_sample(rgb))
+        photo, settings = s.photo, s.settings | {k: v for k, v in defaults().items() if k in ("look", "vignette", "grain") or k in ART}
+        self.jobs.run(lambda: small_render(photo, settings, 132), lambda rgb: self.session is s and self.side.show_sample(rgb))
 
     # ------------------------------------------------------------------ changing settings
     def change(self, values: Settings, finished: bool = True, by_hand: bool = True) -> None:
@@ -487,7 +509,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ the AI
     def _allowed(self) -> list[str]:
-        return [k for k in PARAMS if k != "look_amount" and k not in self.prefs.ai_off]
+        return [k for k in PARAMS if k not in NO_AI and k not in self.prefs.ai_off]
 
     def _with_model(self, then) -> None:
         """Run from source, the scene model may still have to be downloaded; the installed app contains it."""
@@ -600,6 +622,8 @@ class MainWindow(QMainWindow):
     def _crop_mode(self, on: bool) -> None:
         if on and (not self.session or not self.session.photo):
             return self.side.crop.crop.setChecked(False)
+        if on:
+            self.side.local.stop()
         self.canvas.set_zoom(None)
         self.canvas.crop = list(self.session.settings["crop"] or WHOLE) if on else None
         if on:
@@ -640,10 +664,73 @@ class MainWindow(QMainWindow):
 
         self._with_model(lambda: self.jobs.run(lambda: Advisor(photo, uncropped).crop(s.picture_size(False)), done, self.say, priority=3))
 
+    # ------------------------------------------------------------------ masks and healing
+    def find(self, kind: str) -> None:
+        """Let the AI outline the subject, the sky or the vapour around an aircraft; the last two also get slider values."""
+        s = self.session
+        if not s or not s.photo:
+            return
+        now = s.settings | {k: v for k, v in defaults().items() if k in ONE_PHOTO or k in ART}      # masks are for the uncropped photo
+        self.say(f"Looking for the {'aircraft' if kind == 'vapour' else kind}…", 30)
+
+        def work() -> tuple[Settings, str] | None:
+            rgb = small_render(s.photo, now, 1200)
+            strength = {"subject": vision.outline, "sky": vision.sky, "vapour": vision.around}[kind](rgb)
+            if strength is None:
+                return None
+            values, why = better_sky(rgb, strength) if kind == "sky" else \
+                ({"vapour": 60.0, "clarity": 10.0}, "vapour brought out") if kind == "vapour" else ({}, "")
+            return local.found_mask(strength) | {"values": values}, why
+
+        def done(found: tuple[Settings, str] | None) -> None:
+            if self.session is not s:
+                return
+            if not found:
+                return self.say(f"There is no {kind} in this photo that the AI can find")
+            self.side.local.add(kind, found[0])
+            if found[0]["values"]:
+                self.side.local.stop()                                        # show the result, not the mask
+            self.say(found[1][:1].upper() + found[1][1:]) if found[1] else self.status.clear()
+
+        self.jobs.run(work, done, self.say, priority=3)
+
+    def remove_object(self, mask: Settings, whole: bool) -> None:
+        s = self.session
+        if not s or not s.photo:
+            return
+        now = dict(s.settings)
+        self.say("Removing it…", 60)
+
+        def work() -> tuple[Settings, Settings] | None:
+            piece = local.remove(s.photo.clean(now), mask, whole)
+            if not piece:
+                return None
+            after = now | {k: v for k, v in defaults().items() if k in ONE_PHOTO or k in ART}
+            after["removed"] = [*(now["removed"] or []), piece]
+            sky = any(m["kind"] == "sky" for m in now["masks"] or []) and vision.sky(small_render(s.photo, after, 1200))
+            return piece, local.found_mask(sky) if isinstance(sky, np.ndarray) else {}         # there is sky behind it now
+
+        def done(answer: tuple[Settings, Settings] | None) -> None:
+            if self.session is not s:
+                return
+            if not answer:
+                return self.say("That is too much of the photo to replace")
+            piece, sky = answer
+            masks = [m | sky if m["kind"] == "sky" else m for m in s.settings["masks"] or [] if m != mask or m["values"]]
+            self.change({"removed": [*(s.settings["removed"] or []), piece], "masks": masks or None})
+            self.say("Removed. Right-click the place with the Remove tool to bring it back")
+
+        self.jobs.run(work, done, self.say, priority=3)
+
+    def heal_spot(self, x: float, y: float, radius: float) -> None:
+        s = self.session
+        source = local.find_source(s.photo.clean(s.settings), x, y, radius)
+        self.change({"spots": [*(s.settings["spots"] or []), [x, y, radius, *source]]})
+
     # ------------------------------------------------------------------ presets, copy and paste
     def copy_settings(self) -> None:
         if self.session:
-            self.clipboard = {k: v for k, v in self.session.settings.items() if k not in GEOMETRY}
+            self.clipboard = {k: v for k, v in self.session.settings.items() if k not in ONE_PHOTO}
             self.say("Settings copied")
 
     def paste_settings(self) -> None:
@@ -664,7 +751,7 @@ class MainWindow(QMainWindow):
         menu.clear()
         presets = self.store.presets()
         for name, values in presets.items():
-            clean = {k: v for k, v in complete(values).items() if k not in GEOMETRY}
+            clean = {k: v for k, v in complete(values).items() if k not in ONE_PHOTO | LENS}
             menu.addAction(name, lambda v=clean: self.apply_to_selected(v))
         if not presets:
             menu.addAction("No presets yet").setEnabled(False)
@@ -760,7 +847,7 @@ class MainWindow(QMainWindow):
         folded.discard(panel) if open_ else folded.add(panel)
         self.prefs.collapsed = sorted(folded)
         self.store.save_preferences(self.prefs)
-        if panel == "looks" and open_:
+        if panel in ("looks", "art") and open_:
             self._sample_timer.start()
 
     def edit_preferences(self) -> None:
@@ -779,8 +866,8 @@ class MainWindow(QMainWindow):
         if self.session:
             self.side.show_settings(self.session.settings)
             self.side.show_advice(self.session.advice)
-            if self.session.photo and self.session.photo.is_raw:
-                self.side.show_kelvin(self.session.photo.kelvin)
+            if self.session.photo:
+                self.side.show_photo(self.session.photo)
             self._sample_timer.start()
 
     def _offer_update(self, text: str) -> None:
@@ -808,10 +895,11 @@ class MainWindow(QMainWindow):
 
 def small_render(photo: Photo, settings: Settings, edge: int) -> np.ndarray:
     """The finished photo as a thumbnail."""
-    pixels = pipeline.geometry(photo.pixels, settings)
+    pixels = pipeline.geometry(photo, settings)
     k = edge / max(pixels.shape[:2])
     small = cv2.resize(pixels, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-    return pipeline.render(small, settings, photo.kelvin, photo.base_ev)
+    frame = pipeline.Frame((small.shape[1], small.shape[0]), scale=photo.scale * k, photo=photo.full_size)
+    return pipeline.render(small, settings, photo.kelvin, photo.base_ev, frame)
 
 
 def useful(advice: Advice) -> Settings:
