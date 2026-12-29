@@ -55,12 +55,13 @@ def ready() -> bool:
     return clip_path().exists()
 
 
-def download(target: Path | None = None, progress: Callable[[int, int], None] | None = None) -> Path:
-    """Fetch CLIP from Hugging Face; a file that does not match the expected hash is never used."""
+def download(target: Path | None = None, progress: Callable[[int, int], None] | None = None, url: str = CLIP_URL,
+             sha256: str = CLIP_SHA256) -> Path:
+    """Fetch CLIP (or another model) from Hugging Face; a file that does not match the expected hash is never used."""
     target = target or clip_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     part, digest = target.with_suffix(".part"), hashlib.sha256()
-    request = urllib.request.Request(CLIP_URL, headers={"User-Agent": "RAW-Developer"})
+    request = urllib.request.Request(url, headers={"User-Agent": "RAW-Developer"})
     with urllib.request.urlopen(request, timeout=30) as r, open(part, "wb") as f:
         total, done = int(r.headers.get("Content-Length") or 0), 0
         while chunk := r.read(1 << 18):
@@ -69,7 +70,7 @@ def download(target: Path | None = None, progress: Callable[[int, int], None] | 
             done += len(chunk)
             if progress:
                 progress(done, total)
-    if digest.hexdigest() != CLIP_SHA256:
+    if digest.hexdigest() != sha256:
         part.unlink()
         raise OSError("the AI model did not arrive intact")
     os.replace(part, target)

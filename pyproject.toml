@@ -14,7 +14,7 @@ dependencies = [
     "Pillow>=11.1",
     "rawpy>=0.24",
     "PySide6-Essentials>=6.7",
-    "onnxruntime>=1.18",
+    "onnxruntime-directml>=1.18",
     "opencv-python-headless>=4.9,<5",
     "lensfunpy>=1.18",
 ]

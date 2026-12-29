@@ -5,6 +5,8 @@ A mask is {"kind", "invert", "values": {slider: change}} plus its shape:
   linear   "a": full effect here, "b": none from here on
   radial   "at": centre, "size": [half width, half height], "feather": 0..100
   brush    "strokes": [{"size", "feather", "erase", "points"}]; sizes are fractions of the long edge
+  light    "range": [darkest, brightest] of the photo as it was taken, "soft": width of the transition
+  colour   "hue": 0..360, "width": degrees to either side
   subject, sky, vapour  "map": what the AI outlined, as a PNG in base64
 A spot is [x, y, radius, source x, source y]. A removed object is {"box": where, "white": brightest value, "patch": what the
 AI painted there, as a WebP with transparency in base64}, so an export shows exactly what you saw.
@@ -22,16 +24,21 @@ from .params import Settings
 EDGE = 1024                      # masks are drawn at this size and scaled along with the picture
 
 
+RANGES = ("light", "colour")     # masks that go by what the pixels look like instead of where they are
+
+
 def step(v: np.ndarray, lo: float, hi: float) -> np.ndarray:
     t = np.clip((v - lo) / (hi - lo), 0, 1)
     return t * t * (3 - 2 * t)
 
 
 # ------------------------------------------------------------------ masks
-def draw(mask: Settings, size: tuple[int, int]) -> np.ndarray:
-    """How strongly the mask works, 0..1, for a photo of this size (or proportions)."""
+def draw(mask: Settings, size: tuple[int, int], seen: np.ndarray | None = None) -> np.ndarray:
+    """How strongly the mask works, 0..1, for a photo of this size (or proportions). `seen` is the photo as shot, for RANGES."""
     w, h = (max(1, round(v * EDGE / max(size))) for v in size)
     kind = mask["kind"]
+    if kind in RANGES:
+        return np.zeros((h, w), np.float32) if seen is None else in_range(mask, seen)
     if kind == "brush":
         out = np.zeros((h, w), np.float32)
         for s in mask["strokes"]:
@@ -50,6 +57,30 @@ def draw(mask: Settings, size: tuple[int, int]) -> np.ndarray:
             away = np.hypot((x / w - cx) / max(rx, 1e-4), (y / h - cy) / max(ry, 1e-4))
             out = 1 - step(away, 1 - max(1, mask["feather"]) / 100, 1)
     return 1 - out if mask.get("invert") else out
+
+
+def in_range(mask: Settings, seen: np.ndarray) -> np.ndarray:
+    """Strength of a mask by brightness or colour, for display-encoded sRGB."""
+    if mask["kind"] == "light":
+        light = cv2.cvtColor(seen, cv2.COLOR_RGB2GRAY)
+        (lo, hi), soft = mask["range"], max(0.01, mask["soft"])
+        out = np.ones_like(light)
+        if lo > 0:
+            out = step(light, lo - soft, lo)
+        if hi < 1:
+            out = out * (1 - step(light, hi, hi + soft))
+    else:
+        hue, strong, _ = cv2.split(cv2.cvtColor(seen, cv2.COLOR_RGB2HSV))
+        away = np.abs((hue - mask["hue"] + 180) % 360 - 180)
+        out = (1 - step(away, mask["width"] * 0.7, mask["width"] * 1.3)) * step(strong, 0.08, 0.2)       # grey has no colour
+    out = out.astype(np.float32)
+    return 1 - out if mask.get("invert") else out
+
+
+def at(patch: np.ndarray) -> tuple[float, float]:
+    """Hue (0..360) and brightness (0..1) of a small piece of the photo as shot."""
+    colour_ = patch.reshape(-1, 3).mean(axis=0, dtype=np.float32)[None, None]
+    return float(cv2.cvtColor(colour_, cv2.COLOR_RGB2HSV)[0, 0, 0]), float(cv2.cvtColor(colour_, cv2.COLOR_RGB2GRAY)[0, 0])
 
 
 def _stroke(out: np.ndarray, s: Settings) -> None:
@@ -194,6 +225,54 @@ def find_source(pixels: np.ndarray, x: float, y: float, radius: float) -> list[f
             shift = np.abs(source[ring].mean(axis=0) - level).mean()
             best = min(best, (misfit + 0.5 * inside + 0.3 * shift + 0.02 * far * level.mean(), sx, sy))
     return [round(float(v), 5) for v in best[1:]]
+
+
+def find_dust(pixels: np.ndarray, known: list | None = None) -> list[list[float]]:
+    """Dust on the sensor: small, soft, round, slightly darker places in smooth parts such as the sky, as healing spots.
+
+    With `known` spots from another photo of the series, only those places are looked at, and a faint trace is enough.
+    """
+    h, w = pixels.shape[:2]
+    k = min(1.0, 1600 / max(h, w))
+    small = cv2.resize(pixels, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else pixels
+    light = np.log2(np.maximum(cv2.GaussianBlur(small.mean(axis=2), (0, 0), 1.2), 1e-4))
+    sh, sw = light.shape
+    around = cv2.resize(light.astype(np.float32), (max(5, sw // 8), max(5, sh // 8)), interpolation=cv2.INTER_AREA)
+    around = cv2.GaussianBlur(cv2.medianBlur(cv2.medianBlur(around, 5), 5), (0, 0), 1)
+    around = cv2.resize(around, (sw, sh), interpolation=cv2.INTER_CUBIC)
+    dip = around - light                                              # in stops
+    noise = 1.4826 * float(np.median(np.abs(dip - np.median(dip)))) + 1e-4
+    edges = cv2.GaussianBlur((np.abs(dip) > max(0.6, 12 * noise)).astype(np.float32), (0, 0), 12) > 0.01        # near the subject
+    limit = max(0.02 if known else 0.045, (2.5 if known else 5) * noise)
+    marks = ((dip > limit) & ~edges).astype(np.uint8)
+    count, labels, stats, middle = cv2.connectedComponentsWithStats(marks)
+    out = []
+    for i in range(1, count):
+        x, y, bw, bh, area = stats[i]
+        whole = x > 1 and y > 1 and x + bw < sw - 1 and y + bh < sh - 1
+        if not (whole and 6 <= area <= 1300 and 0.5 < bw / bh < 2 and area > 0.55 * bw * bh):
+            continue
+        cx, cy = (middle[i] + 0.5) / (sw, sh)
+        if known and not any(np.hypot((cx - s[0]) * sw, (cy - s[1]) * sh) < 12 for s in known):
+            continue
+        reach = max(24, 3 * max(bw, bh))
+        ring = np.s_[max(0, y - reach):y + bh + reach, max(0, x - reach):x + bw + reach]
+        others = np.abs(dip[ring][labels[ring] == 0])
+        if float(np.percentile(others, 95)) > max(0.35 * float(dip[labels == i].max()), 2.5 * noise):              # not a smooth place
+            continue
+        radius = max(bw, bh) * 0.8 / max(sw, sh)
+        out.append((float(dip[labels == i].max()), [round(float(cx), 5), round(float(cy), 5), round(radius, 5)]))
+    found = [spot for _, spot in sorted(out, reverse=True)[:60]]
+    return [[*s, *find_source(small, *s)] for s in found]
+
+
+def returning(photos: list[list]) -> list[list[float]]:
+    """Dust spots that are in the same place in more than one photo."""
+    out: list[list[float]] = []
+    near = lambda s, spots: any(np.hypot(s[0] - o[0], s[1] - o[1]) < 0.006 for o in spots)
+    for i, spots in enumerate(photos):
+        out += [s for s in spots if not near(s, out) and any(near(s, other) for other in photos[i + 1:])]
+    return out
 
 
 def heal(pixels: np.ndarray, spots: list | None) -> np.ndarray:

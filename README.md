@@ -1,11 +1,11 @@
 # RAW Developer
 
-Turns RAW photos into finished JPEGs. The AI suggests a value for **every slider**, you change what you like, and it
+Turns RAW photos into finished JPEGs (or 16-bit TIFFs). The AI suggests a value for **every slider**, you change what you like, and it
 **learns your taste** from what you keep. It is the next step after
 [RAW Sorter](https://github.com/FellerBuncher/RAW-Sorter), and works just as well on its own.
 
-Your photos stay on your PC: no cloud, no account. The only connection is the update check with GitHub, which you can
-turn off.
+Your photos stay on your PC: no cloud, no account. The only connections are the update check with GitHub, which you can
+turn off, and one download if you choose to use AI noise reduction.
 
 ![RAW Developer](docs/screenshot.png)
 <sub>Screenshot with synthetic test images.</sub>
@@ -27,11 +27,16 @@ and installs it when you restart or close the app. Your edits, presets and learn
 - The AI recognises the scene (aviation, birds, portrait, landscape, night…), renders the photo and measures the result,
   so its suggestions suit the picture instead of being one fixed recipe.
 - Every value is yours to change. Double-click a slider to reset it. Undo goes back as far as you like.
-- Light, colour, presence, tone curves, colour mixer per hue, colour grading, sharpening and noise reduction, vignette
-  and grain, crop, straighten, rotate and mirror.
+- Light, colour, presence, tone curves, colour mixer per hue, colour grading, **unsharp mask** (amount, radius, threshold),
+  noise reduction, vignette and grain, crop, straighten, rotate and mirror.
+- **AI noise reduction** for high ISO: takes the grain away and keeps rivets and markings. It runs on the graphics card if there
+  is one, otherwise on the processor; count on one to several minutes per photo. The first time it downloads its model (54 MB).
+- **Perspective**: puts leaning buildings upright, by hand or with the AI button.
+- **Versions**: several edits of one photo, without copying the file.
+- **Paper** (`S`) previews a print on glossy or matte paper, canvas or newspaper, or with the ICC profile of your print shop.
 - **Before / after** next to each other or with a split you can drag, zoom to 1:1, histogram.
 - Two checkboxes show **overexposure** (red on the photo, blue for solid black; `O`) and the **focus points** the camera used (`P`;
-  Canon).
+  Canon, and Nikon mirrorless or live view).
 
 ### Keys
 
@@ -51,6 +56,7 @@ RAW Sorter uses the same keys for the same things.
 | `A` | let the AI set every slider |
 | `\` / `Y` | before / before and after |
 | `R` / `H` / `E` | crop / heal / remove (erase) |
+| `S` | print preview |
 | `Ctrl+C` / `Ctrl+V` | copy / paste the settings |
 | `Ctrl+Y` | redo |
 | `Ctrl+F` / `Ctrl+E` | search / export |
@@ -61,6 +67,20 @@ When you export a photo or go to the next one, the app compares what you kept wi
 difference together with a fingerprint of the picture. The next suggestion leans towards your choices on *similar*
 photos: what you like for jets does not change your portraits. In *Settings* you choose how strongly it suggests, which
 sliders it may touch, and you can make it forget everything.
+
+## Several photos at once
+
+Select photos in the strip and open **Photos** (or right-click the strip):
+
+- **Match a series**: edit one photo and the others get the same look. Not a copy of the sliders: exposure and white balance are worked
+  out for every photo, so the brightness and colour come out the same.
+- **Find and heal dust**: finds the dark spots that dust on the sensor leaves in skies. With several photos it only counts spots that
+  return in the same place, so smoke and birds are left alone.
+- **Merge to HDR**: photos with different exposures become one with detail in the sky and in the shadows. Things that moved are taken
+  from one photo.
+- **Merge to panorama**: photos that overlap become one wide photo.
+
+A merge is saved as a new DNG next to the photos, which you develop like any other RAW file.
 
 ## Filters and LUTs
 
@@ -83,14 +103,18 @@ the preview.
   as it is.
 - **Vapour**: brings out condensation over the wings and at the wingtips. The AI looks for the aircraft and works only
   around it. It strengthens what is there and does not invent any.
-- **Masks**: subject and sky (found by the AI), brush, circle and gradient, each with its own set of sliders. Invert the subject
+- **Masks**: subject and sky (found by the AI), brush, circle, gradient, **brightness and colour** (click the photo to pick), each
+  with its own set of sliders. Invert the subject
   and add lens blur for a soft background.
 - **Heal** (`H`): click a dust spot; drag its source if you know a better one.
 
-## Lens corrections
+## Cameras and lens corrections
+
+RAW files of all common cameras, including Canon (CR2, CR3) and Nikon (NEF; D, Z and Coolpix).
 
 Distortion, colour fringes and dark corners are corrected with the measurements of [Lensfun](https://lensfun.github.io):
-more than 1500 lenses, including most Canon EF and EF-S and Sigma lenses. If your lens has not been measured, choose a similar one once
+more than 1500 lenses, including most Canon EF and EF-S, Nikon F and Z, and Sigma lenses for both. Nikon
+SLRs do not write the name of the lens; the app works it out from the code they do write. If your lens has not been measured, choose a similar one once
 (the app remembers it) or use the sliders.
 
 ## Search by person, aircraft or anything else
@@ -103,14 +127,17 @@ RAW Sorter's *Develop* button opens the folder you are looking at, with the same
 
 ## Export
 
-JPEG with quality, size, sharpening, sRGB / Display P3 / Adobe RGB, file name pattern and folder. EXIF, stars and
-keywords go along. RAW files are **never changed**; edits live in the app's own database, and optionally in XMP files
+JPEG or 16-bit TIFF with size, sharpening, sRGB / Display P3 / Adobe RGB, file name pattern and folder. EXIF, stars and
+keywords go along. The arrow on the Export button exports at once with a **preset**: Full size, Instagram, Print, Web, or your own.
+**Twice as large with AI** helps hard crops. It makes up fine detail, so check small text.
+ RAW files are **never changed**; edits live in the app's own database, and optionally in XMP files
 next to the photos.
 
 ## Command line
 
 ```
 RAWDeveloper.exe export D:\Photos -o D:\Finished --long-edge 2560
+RAWDeveloper.exe export D:\Photos\IMG_1.CR2 --for Print
 RAWDeveloper.exe export --help
 ```
 
@@ -134,8 +161,9 @@ tests, builds, checks the installer and publishes it; installed apps then update
 | `params.py` | every slider: name, range, panel |
 | `loader.py`, `colour.py`, `pipeline.py` | RAW to picture, in linear Rec. 2020 floating point |
 | `vision.py`, `suggest.py`, `learning.py` | what is in the photo, what suits it, what you like |
-| `lens.py`, `local.py`, `art.py` | lens corrections, masks and removing, artistic styles |
-| `looks.py`, `export.py`, `metadata.py`, `sidecar.py`, `tags.py` | filters and LUTs, JPEG, EXIF, XMP, search |
+| `lens.py`, `nikon.py`, `local.py`, `art.py` | lens corrections, Nikon's own data, masks and removing, artistic styles |
+| `restore.py`, `merge.py`, `paper.py` | AI noise reduction and enlarging, HDR and panorama, print preview |
+| `looks.py`, `export.py`, `tiff.py`, `metadata.py`, `sidecar.py`, `tags.py` | filters and LUTs, JPEG, TIFF and DNG, EXIF, XMP, search |
 | `store.py`, `updater.py`, `cli.py` | your data, updates, command line |
 | `gui/` | the window |
 

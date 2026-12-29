@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import cv2
@@ -12,7 +12,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
-from .. import lens, pipeline
+from .. import lens, paper, pipeline
 from ..loader import Photo
 from ..params import SHAPE, Settings, defaults
 
@@ -103,6 +103,7 @@ class RenderRequest:
     before: bool = False               # also (or only, see `after`) the undeveloped picture
     after: bool = True
     draft: bool = False                # a slider is moving: half the resolution
+    paper: str = ""                    # show it as printed on this
 
 
 @dataclass
@@ -114,7 +115,7 @@ class Rendered:
 
 
 def before_settings(s: Settings) -> Settings:
-    return defaults() | {k: s[k] for k in SHAPE}
+    return defaults() | {k: s[k] for k in SHAPE - {"noise_ai"}}
 
 
 class Renderer(QObject):
@@ -127,7 +128,7 @@ class Renderer(QObject):
         self._next: RenderRequest | None = None
         self._wake = threading.Condition()
         self._stop = False
-        self._cache: tuple[Any, np.ndarray] | None = None         # the photo after cropping and straightening
+        self._cache: dict[tuple, np.ndarray] = {}                  # the photo after cropping and straightening
         self._thread = threading.Thread(target=self._loop, name="renderer", daemon=True)
         self._thread.start()
 
@@ -160,13 +161,25 @@ class Renderer(QObject):
 
     def _shaped(self, r: RenderRequest) -> np.ndarray:
         s, optics = r.settings, r.photo.optics
-        key = (id(r.photo), r.cropped, optics and s["lens"] and lens.profile(optics), *(repr(s[k]) for k in sorted(SHAPE)))
-        if self._cache is None or self._cache[0] != key:
-            self._cache = (key, pipeline.geometry(r.photo, s, r.cropped))
-        return self._cache[1]
+        key = (id(r.photo), r.photo.quiet is None, r.cropped, optics and s["lens"] and lens.profile(optics),
+               *(repr(s[k]) for k in sorted(SHAPE)))
+        if key not in self._cache:
+            noisy = [k for k in self._cache if r.before and k[0] == key[0]]              # with and without AI noise reduction
+            self._cache = {k: self._cache[k] for k in noisy[-1:]}
+            self._cache[key] = pipeline.geometry(r.photo, s, r.cropped)
+        return self._cache[key]
 
     def render(self, r: RenderRequest) -> Rendered:
-        whole = self._shaped(r)
+        after = self._developed(r, r.settings) if r.after else None
+        before = self._developed(r, before_settings(r.settings)) if r.before else None
+        shown = after if after is not None else before
+        histogram = np.stack([cv2.calcHist([shown], [c], None, [256], [0, 256])[:, 0] for c in range(3)])
+        if after is not None and r.paper:
+            after = paper.preview(after, r.paper)
+        return Rendered(r, None if after is None else to_qimage(after), None if before is None else to_qimage(before), histogram)
+
+    def _developed(self, r: RenderRequest, s: Settings) -> np.ndarray:
+        whole = self._shaped(replace(r, settings=s))
         h, w = whole.shape[:2]
         x0, y0, x1, y1 = pipeline.crop_box((w, h), r.area)
         part = whole[y0:y1, x0:x1]
@@ -178,12 +191,4 @@ class Renderer(QObject):
             k, part = 1.0, np.ascontiguousarray(part)
         frame = pipeline.Frame((round(w * k), round(h * k)), (round(x0 * k), round(y0 * k)), r.photo.scale * k,
                                r.photo.full_size, r.cropped)
-
-        def develop(s: Settings) -> np.ndarray:
-            return pipeline.render(part, s, r.photo.kelvin, r.photo.base_ev, frame)
-
-        after = develop(r.settings) if r.after else None
-        before = develop(before_settings(r.settings)) if r.before else None
-        shown = after if after is not None else before
-        histogram = np.stack([cv2.calcHist([shown], [c], None, [256], [0, 256])[:, 0] for c in range(3)])
-        return Rendered(r, None if after is None else to_qimage(after), None if before is None else to_qimage(before), histogram)
+        return pipeline.render(part, s, r.photo.kelvin, r.photo.base_ev, frame)

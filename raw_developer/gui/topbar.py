@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QStringListModel, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QCheckBox, QComboBox, QCompleter, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QToolButton, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QCompleter, QHBoxLayout, QLabel, QLineEdit, QMenu, QToolButton, QWidget
 
 
 class TopBar(QWidget):
@@ -15,6 +15,10 @@ class TopBar(QWidget):
     redo = Signal()
     zoom = Signal()
     export = Signal()
+    export_menu = Signal(QMenu)                  # fill it, it is about to open
+    tools_menu = Signal(QMenu)
+    paper_menu = Signal(QMenu)
+    paper = Signal(bool)                         # print preview
     preferences = Signal()
 
     def __init__(self, subfolders: bool, images_too: bool):
@@ -62,9 +66,16 @@ class TopBar(QWidget):
         self.redo_button = self._button("↷", "Redo (Ctrl+Y)", self.redo)
         zoom = self._button("100%", "Zoom to 100% and back (Z, or double-click)", self.zoom)
         prefs = self._button("⚙", "Preferences (Ctrl+,)", self.preferences)
-        export = QPushButton("Export…", objectName="Primary")
-        export.setToolTip("Export the selected photos to JPEG (Ctrl+E)")
+        self.proof = self._toggle("Paper", "How it will look printed (S). The arrow has the kinds of paper")
+        self.proof.toggled.connect(self.paper)
+        self._menu(self.proof, self.paper_menu)
+        tools = QToolButton(text="Photos ▾")
+        tools.setToolTip("For the selected photos: match a series, heal dust, HDR and panorama")
+        self._menu(tools, self.tools_menu, QToolButton.ToolButtonPopupMode.InstantPopup)
+        export = QToolButton(text="Export…", objectName="Primary")
+        export.setToolTip("Export the selected photos (Ctrl+E). The arrow exports at once with a preset")
         export.clicked.connect(self.export)
+        self._menu(export, self.export_menu)
 
         box = QHBoxLayout(self)
         box.setContentsMargins(12, 8, 12, 8)
@@ -75,7 +86,7 @@ class TopBar(QWidget):
         for w in (self.stars, self.everywhere, self.count):
             box.addWidget(w)
         box.addSpacing(6)
-        for w in (self.undo_button, self.redo_button, self.before, self.split, zoom, prefs, export):
+        for w in (tools, self.undo_button, self.redo_button, self.before, self.split, self.proof, zoom, prefs, export):
             box.addWidget(w)
 
     def _option(self, menu: QMenu, text: str, on: bool) -> QAction:
@@ -99,6 +110,13 @@ class TopBar(QWidget):
         b.setCheckable(True)
         b.setToolTip(tip)
         return b
+
+    @staticmethod
+    def _menu(button: QToolButton, signal, mode=QToolButton.ToolButtonPopupMode.MenuButtonPopup) -> None:
+        menu = QMenu(button)
+        menu.aboutToShow.connect(lambda: signal.emit(menu))
+        button.setMenu(menu)
+        button.setPopupMode(mode)
 
     def _compare(self, mode: str) -> None:
         self.before.setChecked(mode == "before")

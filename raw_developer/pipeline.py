@@ -14,13 +14,14 @@ import numpy as np
 from . import art, colour, looks
 from .art import blur as _blur
 from .loader import Photo
-from .local import draw
+from .local import RANGES, draw, in_range
 from .local import step as _step
 from .params import COLOURS, PARAMS, Settings
 
 LUT_MAX = 8.0                    # brightest linear value the tone curve distinguishes
 LUT_SIZE = 1 << 14
 CAMERA_COLOUR = 1.18             # cameras render colours a little richer than plain RAW data
+TILT = 0.4                       # how much nearer one edge comes at full perspective correction
 HUES = dict(zip(COLOURS, (0, 30, 60, 120, 180, 225, 270, 315)))
 
 
@@ -43,20 +44,36 @@ def orient(pixels: np.ndarray, s: Settings) -> np.ndarray:
     return np.ascontiguousarray(pixels)
 
 
-def _turn(w: int, h: int, angle: float) -> np.ndarray:
-    a = np.radians(abs(angle))
-    zoom = max(np.cos(a) + np.sin(a) * h / w, np.cos(a) + np.sin(a) * w / h)
-    return cv2.getRotationMatrix2D((w / 2, h / 2), -angle, zoom)
+def _turn(w: int, h: int, angle: float, vertical: float = 0, horizontal: float = 0) -> np.ndarray:
+    """3 x 3 matrix that corrects perspective and turns the picture, zooming in just enough that no empty corners show."""
+    half = max(w, h) / 2
+    m = np.eye(3)
+    m[2, :2] = horizontal / 100 * TILT, vertical / 100 * TILT
+    a = np.radians(angle)
+    m = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]) @ m
+    x, y = w / 2 / half, h / 2 / half
+    corners, back = np.array([[-x, x, x, -x], [-y, -y, y, y], [1, 1, 1, 1]]), np.linalg.inv(m)
+    lo, hi = 1.0, 8.0
+    for _ in range(40):                                    # every corner must come from inside the photo
+        zoom = (lo + hi) / 2
+        at = back @ (corners / [[zoom], [zoom], [1]])
+        inside = (at[2] > 0).all() and (np.abs(at[:2] / at[2]) <= [[x], [y]]).all()
+        lo, hi = (lo, zoom) if inside else (zoom, hi)
+    to_pixels = np.array([[half, 0, w / 2], [0, half, h / 2], [0, 0, 1]])
+    return to_pixels @ np.diag([hi, hi, 1]) @ m @ np.linalg.inv(to_pixels)
 
 
-def straighten(pixels: np.ndarray, angle: float) -> np.ndarray:
-    """Rotate, zooming in just enough that no empty corners show."""
-    if not angle:
+def warp(pixels: np.ndarray, m: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Move pixels by a 3 x 3 matrix. OpenCV counts from the middle of the first pixel, we from its corner."""
+    shift = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1]])
+    return cv2.warpPerspective(pixels, np.linalg.inv(shift) @ m @ shift, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def straighten(pixels: np.ndarray, angle: float, vertical: float = 0, horizontal: float = 0) -> np.ndarray:
+    if not (angle or vertical or horizontal):
         return pixels
     h, w = pixels.shape[:2]
-    m = _turn(w, h, angle)
-    m[:, 2] += m[:, :2] @ (0.5, 0.5) - 0.5                 # OpenCV counts from the middle of the first pixel
-    return cv2.warpAffine(pixels, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return warp(pixels, _turn(w, h, angle, vertical, horizontal), (w, h))
 
 
 def crop_box(size: tuple[int, int], crop) -> tuple[int, int, int, int]:
@@ -68,7 +85,7 @@ def crop_box(size: tuple[int, int], crop) -> tuple[int, int, int, int]:
 
 def geometry(photo: Photo, s: Settings, cropped: bool = True) -> np.ndarray:
     """The photo with everything done that comes before developing: lens, healing, turning, straightening, cropping."""
-    pixels = straighten(orient(photo.clean(s), s), s["angle"])
+    pixels = straighten(orient(photo.clean(s), s), s["angle"], s["vertical"], s["horizontal"])
     if cropped and s["crop"]:
         x0, y0, x1, y1 = crop_box((pixels.shape[1], pixels.shape[0]), s["crop"])
         pixels = np.ascontiguousarray(pixels[y0:y1, x0:x1])
@@ -84,9 +101,8 @@ def placement(size: tuple[int, int], s: Settings, cropped: bool = True) -> np.nd
     if s["flip"]:
         m = np.diag([-1, 1, 1]) @ m
         m[0, 2] += 1
-    if s["angle"]:
-        turn = np.vstack([_turn(w, h, s["angle"]), [0, 0, 1]])
-        m = np.diag([1 / w, 1 / h, 1]) @ turn @ np.diag([w, h, 1]) @ m
+    if s["angle"] or s["vertical"] or s["horizontal"]:
+        m = np.diag([1 / w, 1 / h, 1]) @ _turn(w, h, s["angle"], s["vertical"], s["horizontal"]) @ np.diag([w, h, 1]) @ m
     if cropped and s["crop"]:
         x0, y0, x1, y1 = s["crop"]
         m = np.diag([1 / (x1 - x0), 1 / (y1 - y0), 1]) @ np.array([[1, 0, -x0], [0, 1, -y0], [0, 0, 1]]) @ m
@@ -353,34 +369,50 @@ def _effects(img: np.ndarray, s: Settings, frame: Frame) -> np.ndarray:
 
 # ------------------------------------------------------------------ all together
 def render(pixels: np.ndarray, s: Settings, kelvin: float, base_ev: float, frame: Frame | None = None,
-           space: str = "sRGB") -> np.ndarray:
-    """Develop linear Rec.2020 pixels (geometry already applied) into 8-bit RGB, masks included."""
-    frame = frame or Frame((pixels.shape[1], pixels.shape[0]))
-    plain = out = _develop(pixels, s, kelvin, base_ev, frame, space)
+           space: str = "sRGB", deep: bool = False) -> np.ndarray:
+    """Develop linear Rec.2020 pixels (geometry already applied) into RGB, masks included: 8-bit, or 16-bit when `deep`."""
+    frame, top = frame or Frame((pixels.shape[1], pixels.shape[0])), 65535 if deep else 255
+    plain = out = _whole_numbers(_develop(pixels, s, kelvin, base_ev, frame, space), top)
+    seen = None
     for mask in s["masks"] or [] if frame.photo[0] else []:
         changes = {k: PARAMS[k].clamp(s[k] + v) for k, v in mask["values"].items() if v}
         if not changes:
             continue
         # Developed once more with the mask's sliders; the difference counts as far as the mask says.
-        strength = _placed(draw(mask, frame.photo), s, frame, out.shape)
-        other = _develop(pixels, s | changes, kelvin, base_ev, frame, space, strength)
+        if mask["kind"] in RANGES:
+            seen = as_shot(pixels, base_ev, frame) if seen is None else seen
+            strength = in_range(mask, seen)
+        else:
+            strength = _placed(draw(mask, frame.photo), s, frame, out.shape)
+        other = _whole_numbers(_develop(pixels, s | changes, kelvin, base_ev, frame, space, strength), top)
         out = out.copy() if out is plain else out
         for y in range(0, len(out), 512):                  # in strips: a full photo would take gigabytes
             part = np.s_[y:y + 512]
             change = (other[part].astype(np.float32) - plain[part]) * strength[part][..., None]
-            out[part] = np.clip(out[part] + change + 0.5, 0, 255)
+            out[part] = np.clip(out[part] + change + 0.5, 0, top)
     if any(s[k] for k in ("art", "fade", "leak", "border")):
-        img = art.style(out.astype(np.float32) / 255, s["art"], s["art_amount"], s["art_detail"], frame)
-        out = cv2.convertScaleAbs(np.clip(art.finish(img, s, frame), 0, 1), alpha=255)
+        img = art.style(out.astype(np.float32) / top, s["art"], s["art_amount"], s["art_detail"], frame)
+        out = _whole_numbers(art.finish(img, s, frame), top)
     return out
+
+
+def _whole_numbers(img: np.ndarray, top: int) -> np.ndarray:
+    img = np.clip(img, 0, 1)
+    return cv2.convertScaleAbs(img, alpha=255) if top == 255 else (img * top + 0.5).astype(np.uint16)
+
+
+def as_shot(pixels: np.ndarray, base_ev: float, frame: Frame) -> np.ndarray:
+    """What the masks by brightness and colour go by: the photo without your changes, so they stay put while you edit."""
+    rgb = cv2.transform(pixels, (colour.FROM_REC2020["sRGB"] * 2.0 ** base_ev).astype(np.float32))
+    return _blur(colour.encode(np.clip(rgb, 0, 1)).astype(np.float32), max(frame.size) * 0.0008)
 
 
 def _placed(mask: np.ndarray, s: Settings, frame: Frame, shape: tuple) -> np.ndarray:
     """The mask moved to where the photo is in the rendered part."""
     h, w = mask.shape
     m = np.diag([*frame.size, 1]) @ placement(frame.photo, s, frame.cropped) @ np.diag([1 / w, 1 / h, 1])
-    m[:2, 2] += m[:2, :2] @ (0.5, 0.5) - 0.5 - np.array(frame.origin)
-    return cv2.warpAffine(mask.astype(np.float32), m[:2], (shape[1], shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    x, y = frame.origin
+    return warp(mask.astype(np.float32), np.array([[1, 0, -x], [0, 1, -y], [0, 0, 1]]) @ m, (shape[1], shape[0]))
 
 
 def _develop(pixels: np.ndarray, s: Settings, kelvin: float, base_ev: float, frame: Frame, space: str,
@@ -408,8 +440,7 @@ def _develop(pixels: np.ndarray, s: Settings, kelvin: float, base_ev: float, fra
     img = adjust_colour(img, s, luma, CAMERA_COLOUR)
     img = art.glow(img, s, frame)
     img = looks.apply(img, s["look"], s["look_amount"])
-    img = _effects(img, s, frame)
-    return cv2.convertScaleAbs(np.clip(img, 0, 1), alpha=255)
+    return _effects(img, s, frame)
 
 
 def _into_gamut(rgb: np.ndarray, luma: np.ndarray) -> np.ndarray:

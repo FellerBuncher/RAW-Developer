@@ -43,7 +43,7 @@ QPushButton:focus, QToolButton:focus {{ border-color: {c.accent}; }}
 QToolButton::menu-indicator {{ image: none; }}
 QToolButton[popupMode="1"] {{ padding-right: 24px; }}
 QToolButton::menu-button {{ border: none; border-left: 1px solid {c.border}; width: 18px; }}
-QPushButton#Primary {{ background: {c.accent}; color: #15120a; border: none; font-weight: 600; padding: 6px 16px; }}
+QPushButton#Primary, QToolButton#Primary {{ background: {c.accent}; color: #15120a; border: none; font-weight: 600; padding: 6px 16px; }}
 QPushButton#Primary:disabled {{ background: {c.hover}; color: {MUTED}; }}
 QPushButton#Ai {{ background: #4b3a78; border: 1px solid #6b55a5; font-weight: 600; padding: 8px; font-size: 10.5pt; }}
 QPushButton#Ai:hover {{ background: #5a4790; }}

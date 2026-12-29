@@ -1,7 +1,7 @@
 """Export and preferences windows."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -35,6 +36,7 @@ from .. import __version__, vision
 from ..colour import SPACES
 from ..params import PANELS, PARAMS, in_panel
 from ..store import ExportOptions, Preferences, Store
+from .sliders import SPARK
 from .theme import ACCENTS, BACKGROUNDS
 
 ON, OFF = Qt.CheckState.Checked, Qt.CheckState.Unchecked
@@ -44,6 +46,13 @@ def _muted(text: str) -> QLabel:
     label = QLabel(text, objectName="Muted")
     label.setWordWrap(True)
     return label
+
+
+def _row(*widgets) -> QHBoxLayout:
+    row = QHBoxLayout()
+    for i, w in enumerate(widgets):
+        row.addWidget(w, 1 if i == 0 else 0)
+    return row
 
 
 def _slider(value: int, lo: int, hi: int, suffix: str = "") -> tuple[QSlider, QWidget]:
@@ -62,53 +71,50 @@ def _slider(value: int, lo: int, hi: int, suffix: str = "") -> tuple[QSlider, QW
 
 
 class ExportDialog(QDialog):
-    SIZES = {"Full size": 0, "4K (3840 px)": 3840, "Large (2560 px)": 2560, "Full HD (1920 px)": 1920,
-             "Instagram (1350 px)": 1350, "Web (1200 px)": 1200}
+    SIZES = {"Full size": 0, "4K (3840 px)": 3840, "Large (2560 px)": 2560, "Web (2048 px)": 2048, "Full HD (1920 px)": 1920,
+             "Instagram (1350 px)": 1350, "Small (1200 px)": 1200}
 
-    def __init__(self, parent: QWidget, o: ExportOptions, count: int):
+    def __init__(self, parent: QWidget, prefs: Preferences, count: int):
         super().__init__(parent)
-        self.setWindowTitle("Export to JPEG")
+        self.setWindowTitle("Export")
         self.setMinimumWidth(520)
-        self.options = o
-        self.folder = QLineEdit(o.folder)
-        self.folder.setPlaceholderText('A folder "JPEG" next to each photo')
+        self.prefs, self.presets = prefs, dict(prefs.export_presets)
+        self.preset = QComboBox()
+        self.preset.setAccessibleName("Preset")
+        self.preset.activated.connect(self._use_preset)
+        save, self.delete = QPushButton("Save as…"), QPushButton("Delete")
+        save.clicked.connect(self._save_preset)
+        self.delete.clicked.connect(self._delete_preset)
+        self.folder = QLineEdit()
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse)
-        where = QHBoxLayout()
-        where.addWidget(self.folder, 1)
-        where.addWidget(browse)
-        self.name = QLineEdit(o.name)
+        self.name = QLineEdit()
         self.name.setToolTip("You can use {name}, {date} and {camera}")
-        self.quality, quality_row = _slider(o.quality, 50, 100)
+        self.format = QComboBox()
+        self.format.addItem("JPEG", "JPEG")
+        self.format.addItem("TIFF, 16-bit (for printing and other programs)", "TIFF")
+        self.quality, self.quality_row = _slider(92, 50, 100)
         self.size = QComboBox()
         self.size.addItems([*self.SIZES, "Custom…"])
         self.custom = QSpinBox()
         self.custom.setRange(200, 20000)
         self.custom.setSuffix(" px long edge")
-        self.custom.setValue(o.long_edge or 3000)
-        known = o.long_edge in self.SIZES.values()
-        self.size.setCurrentIndex(list(self.SIZES.values()).index(o.long_edge) if known else len(self.SIZES))
-        self.custom.setVisible(not known)
-        self.size.currentIndexChanged.connect(lambda i: self.custom.setVisible(i == len(self.SIZES)))
-        size_row = QHBoxLayout()
-        size_row.addWidget(self.size, 1)
-        size_row.addWidget(self.custom)
+        self.enlarge = QCheckBox(f"Twice as large with AI {SPARK}")
+        self.enlarge.setToolTip("For hard crops: sharper than ordinary enlarging. It makes up fine detail, so check small text.\n"
+                                "Takes a second or more per megapixel; skipped when the photo is larger than the chosen size")
         self.space = QComboBox()
         self.space.addItems(SPACES)
-        self.space.setCurrentText(o.space)
         self.space.setToolTip("sRGB is right for the web, social media and most print shops")
         self.sharpen = QComboBox()
         for label in ("Off", "Standard", "Strong"):
             self.sharpen.addItem(label, label.lower())
-        self.sharpen.setCurrentIndex(max(0, self.sharpen.findData(o.sharpen)))
-        self.metadata = QCheckBox("Keep camera data, stars and keywords")
-        self.metadata.setChecked(o.metadata)
-        self.location = QCheckBox("Include the GPS location")
-        self.location.setChecked(o.location)
-        self.location.setEnabled(o.metadata)
+        self.metadata, self.location = QCheckBox("Keep camera data, stars and keywords"), QCheckBox("Include the GPS location")
         self.metadata.toggled.connect(self.location.setEnabled)
-        self.watermark = QLineEdit(o.watermark)
+        self.versions = QCheckBox("Every version of the photo")
+        self.watermark = QLineEdit()
         self.watermark.setPlaceholderText("None, or for example © Your Name")
+        self.format.currentIndexChanged.connect(self._formatted)
+        self.size.currentIndexChanged.connect(lambda i: self.custom.setVisible(i == len(self.SIZES)))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         go = buttons.addButton(f"Export {count} photo{'s' * (count != 1)}", QDialogButtonBox.ButtonRole.AcceptRole)
         go.setObjectName("Primary")
@@ -116,15 +122,43 @@ class ExportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form = QFormLayout()
         form.setVerticalSpacing(10)
-        for label, field in (("Folder", where), ("File name", self.name), ("Quality", quality_row), ("Size", size_row),
-                             ("Colour space", self.space), ("Output sharpening", self.sharpen), ("Watermark", self.watermark),
-                             ("", self.metadata), ("", self.location)):
+        for label, field in (("Preset", _row(self.preset, save, self.delete)), ("Folder", _row(self.folder, browse)),
+                             ("File name", self.name), ("Format", self.format), ("Quality", self.quality_row),
+                             ("Size", _row(self.size, self.custom)), ("", self.enlarge), ("Colour space", self.space),
+                             ("Output sharpening", self.sharpen), ("Watermark", self.watermark), ("", self.metadata), ("", self.location),
+                             ("", self.versions)):
             form.addRow(label, field)
         box = QVBoxLayout(self)
         box.setSpacing(14)
         box.addLayout(form)
         box.addWidget(_muted("Existing files are never overwritten. Your RAW files are never changed."))
         box.addWidget(buttons)
+        self._list_presets()
+        self.show_options(prefs.export)
+
+    def _formatted(self) -> None:
+        kind = self.format.currentData()
+        self.quality_row.setEnabled(kind == "JPEG")
+        self.folder.setPlaceholderText(f'A folder "{kind}" next to each photo')
+
+    def show_options(self, o: ExportOptions) -> None:
+        self.folder.setText(o.folder)
+        self.name.setText(o.name)
+        self.format.setCurrentIndex(max(0, self.format.findData(o.format)))
+        self._formatted()
+        self.quality.setValue(o.quality)
+        known = o.long_edge in self.SIZES.values()
+        self.custom.setValue(o.long_edge or 3000)
+        self.size.setCurrentIndex(list(self.SIZES.values()).index(o.long_edge) if known else len(self.SIZES))
+        self.custom.setVisible(not known)
+        self.enlarge.setChecked(o.enlarge)
+        self.space.setCurrentText(o.space)
+        self.sharpen.setCurrentIndex(max(0, self.sharpen.findData(o.sharpen)))
+        self.metadata.setChecked(o.metadata)
+        self.location.setChecked(o.location)
+        self.location.setEnabled(o.metadata)
+        self.versions.setChecked(o.versions)
+        self.watermark.setText(o.watermark)
 
     def _browse(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Export to", self.folder.text())
@@ -134,9 +168,39 @@ class ExportDialog(QDialog):
     def result_options(self) -> ExportOptions:
         i = self.size.currentIndex()
         edge = self.custom.value() if i == len(self.SIZES) else list(self.SIZES.values())[i]
-        return replace(self.options, folder=self.folder.text().strip(), quality=self.quality.value(), long_edge=edge,
-                       space=self.space.currentText(), sharpen=self.sharpen.currentData(), name=self.name.text().strip() or "{name}",
-                       metadata=self.metadata.isChecked(), location=self.location.isChecked(), watermark=self.watermark.text())
+        return ExportOptions(folder=self.folder.text().strip(), format=self.format.currentData(), quality=self.quality.value(),
+                             long_edge=edge, space=self.space.currentText(), sharpen=self.sharpen.currentData(),
+                             name=self.name.text().strip() or "{name}", metadata=self.metadata.isChecked(),
+                             location=self.location.isChecked(), watermark=self.watermark.text(), enlarge=self.enlarge.isChecked(),
+                             versions=self.versions.isChecked())
+
+    # ------------------------------------------------------------------ presets
+    def _list_presets(self, current: str = "") -> None:
+        self.preset.clear()
+        self.preset.addItems(["Choose…", *self.presets])
+        self.preset.setCurrentText(current or "Choose…")
+        self.delete.setEnabled(bool(current))
+
+    def _use_preset(self, i: int) -> None:
+        self.delete.setEnabled(i > 0)
+        if i:
+            now = replace(self.prefs, export=self.result_options(), export_presets=self.presets)
+            self.show_options(now.preset(self.preset.currentText()))
+
+    def _save_preset(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save preset", "Name:", text=self.preset.currentText() if self.preset.currentIndex() else "")
+        if ok and name.strip():
+            self.presets[name.strip()] = asdict(self.result_options())
+            self._list_presets(name.strip())
+
+    def _delete_preset(self) -> None:
+        self.presets.pop(self.preset.currentText(), None)
+        self._list_presets()
+
+    def reject(self) -> None:
+        """Presets you saved stay, also without exporting."""
+        self.prefs.export_presets = self.presets
+        super().reject()
 
 
 class PreferencesDialog(QDialog):

@@ -14,7 +14,7 @@ import numpy as np
 
 from . import colour, pipeline, vision
 from .loader import Photo
-from .params import LOCAL, PARAMS, Settings, defaults
+from .params import LOCAL, ONE_PHOTO, PARAMS, Settings, defaults
 
 SMALL = 320            # long edge of the test renders
 COLOUR = ("vibrance", "saturation", "lum_blue", "sat_blue", "hue_blue", "hue_green", "sat_green", "lum_orange")
@@ -95,7 +95,7 @@ class Advisor:
         self.lab = self._lab({})
         self.mask, self.has_subject = subject_mask(self.lab)
         self._use_faces()
-        self.plain = plain
+        self.geometry = s
         self._tilt: float | None = None
 
     @property
@@ -270,9 +270,19 @@ class Advisor:
     def tilt(self) -> tuple[float, str]:
         """Angle that levels the horizon, when there is a clear one."""
         if self._tilt is None:
-            self._tilt = horizon_angle(self.plain) if self.scene in (
+            self._tilt = horizon_angle(self._as_taken()) if self.scene in (
                 "landscape", "sunset", "architecture", "general", "night", "vehicles") else 0.0
         return self._tilt, "levels the horizon" if self._tilt else "no tilted horizon found"
+
+    def _as_taken(self) -> np.ndarray:
+        """The whole photo before straightening."""
+        s = self.geometry | {"crop": None, "angle": 0, "vertical": 0, "horizontal": 0}
+        return pipeline.render(pipeline.geometry(self.photo, s), defaults(), self.photo.kelvin, self.photo.base_ev)
+
+    def lean(self) -> tuple[float, str]:
+        """How far leaning walls must be put upright."""
+        value = upright(self._as_taken(), self.tilt()[0]) if self.scene in ("architecture", "general", "landscape", "night") else 0.0
+        return value, "puts the walls upright" if value else "no leaning walls found"
 
     # ------------------------------------------------------------------ the answer
     def advise(self, keys: Iterable[str] | None = None, current: Settings | None = None, strength: float = 1.0,
@@ -294,14 +304,17 @@ class Advisor:
             found["vignette"] = (self.goal.vignette, "draws the eye to the subject" if self.goal.vignette else "not needed")
         if "angle" in wanted:
             found["angle"] = self.tilt()
+        if "vertical" in wanted:
+            found["vertical"] = self.lean()
 
         advice = Advice()
         for key in wanted:
             p = PARAMS[key]
             value, why = found.get(key, (p.default, "the AI leaves this to you"))
-            if key != "angle" and abs(value - p.default) < p.span * 0.01:         # nobody sees that
+            by_eye = key in ("angle", "vertical")                             # a wall is upright or it is not
+            if not by_eye and abs(value - p.default) < p.span * 0.01:         # nobody sees that
                 value = p.default
-            scale = 1.0 if key == "angle" else strength
+            scale = 1.0 if by_eye else strength
             advice.neutral[key] = p.clamp(p.default + (value - p.default) * scale)
             advice.reasons[key] = why[:1].upper() + why[1:]
         advice.values = dict(advice.neutral)
@@ -312,6 +325,22 @@ class Advisor:
                 advice.reasons[key] += f" · your taste: {delta:+.{PARAMS[key].decimals}f}, from {n} photo{'s' * (n != 1)}"
             advice.values |= taste.grading(self.seen, wanted, advice)
         return advice
+
+    def match(self, settings: Settings, model: Advisor, wanted: Settings) -> Settings:
+        """The look `wanted` of the photo `model` for this one: the same brightness and light, corrected for the differences."""
+        out = settings | {k: v for k, v in wanted.items() if k not in ONE_PHOTO}
+        kelvin = colour.temp_to_kelvin(wanted["temp"], model.photo.kelvin)
+        out["temp"] = PARAMS["temp"].clamp(colour.kelvin_to_temp(kelvin, self.photo.kelvin))
+        both = self.has_subject and model.has_subject
+
+        def light(who: Advisor, s: Settings) -> float:
+            lab = who._lab({k: v for k, v in s.items() if k not in ONE_PHOTO})
+            return who._subject_light(lab) if both else float(np.median(lab[..., 0]))
+
+        ev = self._solve(lambda v: light(self, out | {"exposure": v}), light(model, wanted),
+                         max(-5, wanted["exposure"] - 2.5), min(5, wanted["exposure"] + 2.5), 7)
+        out["exposure"] = PARAMS["exposure"].clamp(round(ev * 20) / 20)
+        return out
 
     def crop(self, size: tuple[int, int]) -> list[float] | None:
         """A tighter crop around a small subject, in the photo's own proportions; None if it is fine as it is."""
@@ -358,15 +387,48 @@ def better_sky(rgb: np.ndarray, sky: np.ndarray) -> tuple[Settings, str]:
     return {k: LOCAL[k].clamp(float(v)) for k, v in values.items()}, kind
 
 
-def horizon_angle(rgb: np.ndarray) -> float:
+def _lines(rgb: np.ndarray, least: float) -> tuple[np.ndarray, tuple[int, int]]:
+    """Straight lines [x0, y0, x1, y1] in a small version of the picture, and its size."""
     grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     k = 800 / max(grey.shape)
     grey = cv2.GaussianBlur(cv2.resize(grey, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), (0, 0), 1.5)
-    width = grey.shape[1]
-    lines = cv2.HoughLinesP(cv2.Canny(grey, 40, 110), 1, np.pi / 720, 80, minLineLength=width * 0.25, maxLineGap=12)
-    if lines is None:
+    h, w = grey.shape
+    lines = cv2.HoughLinesP(cv2.Canny(grey, 40, 110), 1, np.pi / 720, 60 if least < 0.2 else 80, minLineLength=w * least, maxLineGap=12)
+    return (np.empty((0, 4)) if lines is None else lines.reshape(-1, 4).astype(float)), (w, h)
+
+
+def upright(rgb: np.ndarray, angle: float = 0) -> float:
+    """The value of the vertical perspective slider that puts leaning walls upright; 0 when there are none."""
+    lines, (w, h) = _lines(rgb, 0.12)
+    ends = lines.reshape(-1, 2, 2)
+    dx, dy = (ends[:, 1] - ends[:, 0]).T
+    steep = np.abs(dy) > 2.2 * np.abs(dx)
+    ends, length = ends[steep], np.hypot(dx, dy)[steep]
+    middle = ends[:, :, 0].mean(axis=1) / w
+    if min(length[middle < 0.45].sum(), length[middle > 0.55].sum()) < 0.35 * h:      # it takes both sides to see perspective
         return 0.0
-    dx, dy = (lines.reshape(-1, 4)[:, 2:] - lines.reshape(-1, 4)[:, :2]).T.astype(float)
+
+    def leaning(value: float) -> np.ndarray:
+        """Degrees from the vertical."""
+        at = np.dstack([ends, np.ones(ends.shape[:2])]) @ pipeline._turn(w, h, angle, value).T
+        at = at[..., :2] / at[..., 2:]
+        return np.degrees(np.arctan2(*(at[:, 1] - at[:, 0]).T)) % 180
+
+    def off(value: float) -> float:
+        """How far the lines are from upright; what stays crooked by itself (a tree, a crane) counts for little."""
+        away = np.minimum(leaning(value), 180 - leaning(value))
+        return float((np.minimum(away, 4) * length).sum() / length.sum())
+
+    values = np.arange(-100, 101, 2.0)
+    best = float(values[np.argmin([off(v) for v in values])])
+    return best if off(best) < 1.2 and off(0) - off(best) > 0.4 else 0.0
+
+
+def horizon_angle(rgb: np.ndarray) -> float:
+    lines, (width, _) = _lines(rgb, 0.25)
+    if not len(lines):
+        return 0.0
+    dx, dy = (lines[:, 2:] - lines[:, :2]).T
     angle, length = np.degrees(np.arctan2(dy, dx)), np.hypot(dx, dy)
     angle = np.where(angle > 90, angle - 180, np.where(angle < -90, angle + 180, angle))
     level = np.abs(angle) < 9

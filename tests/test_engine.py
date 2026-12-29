@@ -67,7 +67,7 @@ def test_every_slider_does_something_and_stays_valid(photo):
              "halation": {"exposure": 3}}
     colourful = {f"{part}_{c}" for part in ("hue", "sat", "lum") for c in ("orange", "yellow", "green", "purple", "magenta", "aqua")}
     for key, p in PARAMS.items():
-        if key in ("angle", "distortion", "lens_light") or key in colourful:
+        if key in ("angle", "vertical", "horizontal", "distortion", "lens_light", "noise_ai") or key in colourful:
             continue
         extra = needs.get(key, {})
         reference = develop(photo, **extra) if extra else base

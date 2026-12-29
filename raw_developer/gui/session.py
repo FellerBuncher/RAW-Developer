@@ -78,11 +78,13 @@ class Session:
         if crop:
             x0, y0, x1, y1 = crop
             crop = [1 - y1, x0, 1 - y0, x1] if clockwise else [y0, 1 - x1, y1, 1 - x0]
-        return {"rotate": (s["rotate"] + step) % 360, "crop": crop}
+        tilt = (s["horizontal"], -s["vertical"]) if clockwise else (-s["horizontal"], s["vertical"])
+        return {"rotate": (s["rotate"] + step) % 360, "crop": crop, "vertical": tilt[0] or 0, "horizontal": tilt[1] or 0}
 
     def mirrored(self) -> Settings:
         s, crop = self.settings, self.settings["crop"]
-        return {"flip": not s["flip"], "angle": -s["angle"] or 0, "crop": crop and [1 - crop[2], crop[1], 1 - crop[0], crop[3]]}
+        return {"flip": not s["flip"], "angle": -s["angle"] or 0, "horizontal": -s["horizontal"] or 0,
+                "crop": crop and [1 - crop[2], crop[1], 1 - crop[0], crop[3]]}
 
 
 def make_example(photo: Photo, advisor: Advisor | None, settings: Settings, touched: set[str], strength: float) -> Example:

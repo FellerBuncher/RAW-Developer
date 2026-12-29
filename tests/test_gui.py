@@ -9,9 +9,9 @@ from PIL import Image
 from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer
 from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox
 
-from raw_developer import lens, looks, sidecar, updater, vision
+from raw_developer import lens, looks, restore, sidecar, updater, vision
 from raw_developer.gui import app as gui
 from raw_developer.gui import theme
 from raw_developer.gui.canvas import keep_ratio
@@ -19,9 +19,9 @@ from raw_developer.gui.dialogs import ExportDialog, PreferencesDialog
 from raw_developer.gui.session import Session
 from raw_developer.lens import Optics
 from raw_developer.params import PARAMS, complete, defaults
-from raw_developer.store import ExportOptions, Store
+from raw_developer.store import ExportOptions, Preferences, Store
 
-from .conftest import picture
+from .conftest import picture, write_dng
 
 
 def until(condition, seconds=20):
@@ -222,7 +222,7 @@ def test_export(window, tmp_path):
     window.change({"exposure": 1.0})
     window.save()
     window.prefs.export = ExportOptions(folder=str(tmp_path / "jpg"), quality=80)
-    window.export_photos(list(window.photos))
+    window.export_photos(list(window.photos), window.prefs.export)
     until(lambda: not window._exporting)
     files = sorted((tmp_path / "jpg").iterdir())
     assert [f.name for f in files] == ["IMG_0.jpg", "IMG_1.jpg", "IMG_2.jpg"]
@@ -235,7 +235,7 @@ def test_export(window, tmp_path):
 
 
 def test_dialogs(window):
-    d = ExportDialog(window, ExportOptions(long_edge=1234, space="Adobe RGB"), 2)
+    d = ExportDialog(window, Preferences(export=ExportOptions(long_edge=1234, space="Adobe RGB")), 2)
     assert d.result_options() == ExportOptions(long_edge=1234, space="Adobe RGB", watermark="")
     p = PreferencesDialog(window, window.prefs, window.store)
     before = p.result_preferences()
@@ -510,3 +510,132 @@ def test_what_a_lut_was_made_for_can_be_changed(window, tmp_path):
     window.change({"look": look})
     window.side.looks._set_made_for(look, "")
     assert looks.made_for(file.name) == "" and "ordinary" in window.side.looks.buttons[look].toolTip()
+
+
+# ------------------------------------------------------------------ new in 1.4
+def entries(menu):
+    return {a.text(): a for a in menu.actions() if a.text()}
+
+
+def select_all(w):
+    w.strip.selectAll()
+    until(lambda: len(w.strip.selected()) == 3)
+
+
+def test_photos_menu_and_matching_a_series(window):
+    menu = QMenu()
+    window.tools.fill(menu)
+    assert not entries(menu)["Merge to HDR"].isEnabled() and entries(menu)["Find and heal dust"].isEnabled()
+    window.change({"contrast": 25, "angle": 3})
+    select_all(window)
+    window.tools.fill(menu)
+    entries(menu)["Match 2 others to this photo"].trigger()
+    until(lambda: not window._exporting)
+    saved = [window.store.edit(p)[0] for p in window.photos[1:]]
+    assert all(s["contrast"] == 25 and s["angle"] == 0 for s in saved)
+
+
+def test_dust_in_one_photo(window):
+    px = window.session.photo.pixels
+    y, x = np.mgrid[0:px.shape[0], 0:px.shape[1]]
+    px *= (1 - 0.25 * np.exp(-(((x - 60) ** 2 + (y - 60) ** 2) / 30) ** 2))[..., None].astype(np.float32)
+    window.tools.dust()
+    until(lambda: window.session.settings["spots"])
+    spot = window.session.settings["spots"][0]
+    assert abs(spot[0] * px.shape[1] - 60) < 2 and window.side.local.heal.isChecked()
+
+
+def test_versions_in_the_window(window, monkeypatch):
+    window.change({"exposure": 1.0})
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Mono", True))
+    window.tools.new_version()
+    window.change({"bw": True})
+    assert window.side.versions.text().startswith("Mono")
+    window.tools.show_version("Version 1")
+    until(lambda: window.session and window.session.photo)
+    assert not window.session.settings["bw"] and window.session.settings["exposure"] == 1.0
+    menu = QMenu()
+    window.tools.fill_versions(menu)
+    assert entries(menu)["Version 1"].isChecked() and not entries(menu)["Mono"].isChecked()
+    window.export_photos([window.session.path], ExportOptions(str(window.store.folder / "out"), versions=True))
+    until(lambda: not window._exporting)
+    assert sorted(p.name for p in (window.store.folder / "out").iterdir()) == ["IMG_0-Mono.jpg", "IMG_0-Version 1.jpg"]
+
+
+def test_masks_by_brightness_and_colour_by_mouse(window):
+    tool = window.side.local
+    tool.add("colour")
+    until(lambda: window.session.settings["masks"])
+    on = on_photo(window, 0.1, 0.1)
+    QTest.mouseClick(window.canvas, Qt.MouseButton.LeftButton, pos=on.toPoint() if hasattr(on, "toPoint") else on)
+    assert 195 < window.session.settings["masks"][0]["hue"] < 235                         # the blue sky
+    window.canvas.grab()                                                                 # paints the red layer
+    assert tool._overlay[1].width() and tool.ranges["colour"][0].isVisibleTo(tool) and not tool.inside.isVisibleTo(tool)
+    tool.add("light")
+    tool.ranges["light"][0].changed.emit("from", 40.0, True)
+    assert window.session.settings["masks"][1]["range"] == [0.4, 1.0]
+
+
+def test_ai_noise_reduction(window, monkeypatch):
+    asked = []
+    monkeypatch.setattr(restore, "ready", lambda: bool(asked))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(1) or QMessageBox.StandardButton.No)
+    window.change({"noise_ai": 80})
+    assert asked and window.session.settings["noise_ai"] == 0                              # "No" leaves everything as it was
+    monkeypatch.setattr(restore, "prepare", lambda photo, progress: setattr(photo, "quiet", photo.pixels * 0.5))
+    until(lambda: window.canvas.whole.get("after"))
+    window.change({"noise_ai": 80})
+    until(lambda: window.session.photo.quiet is not None and "Noise removed" in window.status.text())
+    window.top.split.click()
+    until(lambda: window.canvas.whole.get("before") and window.canvas.whole.get("after"))
+    grey = lambda side: image.pixelColor(20, 20).lightness() if (image := window.canvas.whole[side]) else 0
+    until(lambda: grey("before") > grey("after") + 10)                                     # before is without it
+    monkeypatch.setattr(restore, "prepare", lambda photo, progress: 1 / 0)
+    window.session.photo.quiet = None
+    window.refresh()
+    until(lambda: window.session.settings["noise_ai"] == 0)
+
+
+def test_print_preview(window):
+    sky = lambda: image.pixelColor(20, 20).getRgb()[:3] if (image := window.canvas.whole["after"]) else (0, 0, 0)
+    before = sky()
+    menu = QMenu()
+    window._fill_papers(menu)
+    entries(menu)["Newspaper"].trigger()
+    until(lambda: max(before) - max(sky()) > 15)
+    assert window.top.proof.isChecked() and window.prefs.paper == "Newspaper"
+    window.top.proof.click()
+    until(lambda: abs(max(before) - max(sky())) < 6)
+
+
+def test_export_with_a_preset(window, tmp_path):
+    window.prefs.export.folder = str(tmp_path / "out")
+    menu = QMenu()
+    window._fill_exports(menu)
+    entries(menu)["Print"].trigger()
+    until(lambda: not window._exporting)
+    assert (tmp_path / "out" / "IMG_0.tif").exists()
+    d = ExportDialog(window, window.prefs, 1)
+    d.preset.setCurrentText("Instagram")
+    d._use_preset(d.preset.currentIndex())
+    assert d.result_options().long_edge == 1350 and d.result_options().format == "JPEG"
+
+
+def test_merging_opens_the_result(window, monkeypatch):
+    def fake(paths, tell):
+        tell(1, 1)
+        return write_dng(paths[0].with_name("IMG_0-HDR.dng"), picture((640, 428)))
+    select_all(window)
+    window.tools.merge(fake)
+    until(lambda: window.session and window.session.path.name == "IMG_0-HDR.dng")
+
+
+def test_perspective_moves_the_masks_along(window):
+    window.change({"vertical": 70, "horizontal": 20})
+    window.side.local.add("radial")
+    window.canvas.place_tool()
+    view, r = window.side.local.view, window.canvas.picture_rect()
+    m = window.canvas.placement @ (0.3, 0.7, 1)
+    at = view.map(QPointF(0.3, 0.7))
+    assert abs(at.x() - r.x() - m[0] / m[2] * r.width()) < 0.5 and abs(at.y() - r.y() - m[1] / m[2] * r.height()) < 0.5
+    window.canvas.grab()

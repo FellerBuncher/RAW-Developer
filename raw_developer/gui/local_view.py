@@ -10,10 +10,13 @@ from .. import local
 from ..params import LOCAL, Param, Settings
 from .sliders import SPARK, SliderRow
 
-NAMES = {"linear": "Gradient", "radial": "Circle", "brush": "Brush",
+NAMES = {"linear": "Gradient", "radial": "Circle", "brush": "Brush", "light": "Brightness", "colour": "Colour",
          "subject": f"Subject {SPARK}", "sky": f"Sky {SPARK}", "vapour": f"Vapour {SPARK}"}
 SIZE = Param("size", "Size", "", 0.2, 20, 3, 0.1, 1, tip="Of the brush or the healing spot, as a percentage of the photo")
 FEATHER = Param("feather", "Soft edge", "", 0, 100, 60)
+RANGE = {"light": [Param("from", "From", "", 0, 100, 70, tip="The darkest part that takes part"), Param("to", "To", "", 0, 100, 100),
+                   Param("soft", "Soft edge", "", 1, 60, 15)],
+         "colour": [Param("mask_hue", "Colour", "", 0, 360, 215), Param("width", "Range", "", 4, 90, 30)]}
 GRAB = 11                                         # pixels around a handle
 
 
@@ -34,6 +37,7 @@ class LocalView(QWidget):
         self.view = QTransform()                  # fractions of the photo -> widget, set by the canvas
         self.area = QRectF()                      # where the picture is in the widget
         self.locate = lambda: None                # asks the canvas to set these two
+        self.look = lambda: None                  # the photo as shot, for masks by brightness and colour
         self._held: tuple | None = None
         self._overlay: tuple | None = None
         self.pointer: QPointF | None = None
@@ -81,7 +85,13 @@ class LocalView(QWidget):
         self.rows = {k: SliderRow(p) for k, p in LOCAL.items()}
         for row in self.rows.values():
             row.changed.connect(self._slid)
-        for row in (self.size, self.feather, *self.rows.values()):
+        self.ranges = {kind: [SliderRow(p) for p in params] for kind, params in RANGE.items()}
+        ranges = [row for rows in self.ranges.values() for row in rows]
+        for row in ranges:
+            row.changed.connect(self._ranged)
+        self.hint = QLabel("Click the photo to pick from it", objectName="Muted")
+        self.inside = inside
+        for row in (self.size, self.feather, *ranges, *self.rows.values()):
             row.spark.hide()
 
         grid = QGridLayout()
@@ -95,9 +105,10 @@ class LocalView(QWidget):
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(2)
         box.addLayout(grid)
-        for w in (self.size, self.feather, QLabel("Inside this mask", objectName="Group"), *self.rows.values()):
+        title = QLabel("Inside this mask", objectName="Group")
+        for w in (self.size, self.feather, self.hint, *ranges, title, *self.rows.values()):
             box.addWidget(w)
-        self.of_mask.append(box.itemAt(3).widget())
+        self.of_mask.append(title)
         self._show()
 
     # ------------------------------------------------------------------ state
@@ -146,6 +157,15 @@ class LocalView(QWidget):
         self.size.setVisible(self.heal.isChecked() or self.remover.isChecked() or (kind == "brush" and self.edit.isChecked()))
         self.feather.setVisible(kind == "radial" or (kind == "brush" and self.edit.isChecked()))
         self.erase.setVisible(kind == "brush" and self.edit.isChecked())
+        self.inside.setVisible(mask is not None and kind not in RANGE)
+        self.hint.setVisible(kind in RANGE and self.edit.isChecked())
+        for k, rows in self.ranges.items():
+            values = [100 * mask["range"][0], 100 * mask["range"][1], 100 * mask["soft"]] if kind == k == "light" else \
+                [mask["hue"], mask["width"]] if kind == k else [0] * len(rows)
+            for row, value in zip(rows, values):
+                row.setVisible(kind == k)
+                if kind == k and row.track.value != round(value):
+                    row.set_value(round(value))
         if mask:
             for k, row in self.rows.items():
                 if row.track.value != mask["values"].get(k, 0):
@@ -181,6 +201,27 @@ class LocalView(QWidget):
         self.edit.setChecked(False)               # see the photo instead of the red mask
         self._change(finished, values={**self.mask["values"], key: value})
 
+    def _ranged(self, key: str, value: float, finished: bool) -> None:
+        m = self.mask
+        if self.kind == "colour":
+            return self._change(finished, **{"hue" if key == "mask_hue" else key: value})
+        lo, hi = m["range"]
+        self.edit.setChecked(True)                # the red shows what takes part
+        change = {"from": {"range": [value / 100, max(hi, value / 100)]}, "to": {"range": [min(lo, value / 100), value / 100]},
+                  "soft": {"soft": value / 100}}[key]
+        self._change(finished, **change)
+
+    def _pick(self, at: list[float]) -> None:
+        """Take the brightness or colour of this place."""
+        seen = self.look()
+        if seen is None or not (0 <= at[0] < 1 and 0 <= at[1] < 1):
+            return
+        h, w = seen.shape[:2]
+        x, y = int(at[0] * w), int(at[1] * h)
+        hue, light = local.at(seen[max(0, y - 2):y + 3, max(0, x - 2):x + 3])
+        self._change(**({"hue": round(hue)} if self.kind == "colour" else
+                        {"range": [round(max(0, light - 0.12), 2), round(min(1, light + 0.12), 2)]}))
+
     def add(self, kind: str, shape: Settings | None = None) -> None:
         if not self.photo[0]:
             return
@@ -188,6 +229,7 @@ class LocalView(QWidget):
             seen = self._seen()
             w, h = self.photo
             shape = {"linear": {"a": seen(0.5, 0.25), "b": seen(0.5, 0.6)}, "brush": {"strokes": []},
+                     "light": {"range": [0.7, 1.0], "soft": 0.15}, "colour": {"hue": 215, "width": 30},
                      "radial": {"at": seen(0.5, 0.5), "size": [0.2 * min(1, h / w), 0.2 * min(1, w / h)], "feather": 60}}[kind]
         self._set_masks([*self.masks, {"kind": kind, "invert": False, "values": {}} | shape])
         self.list.setCurrentIndex(len(self.masks) - 1)
@@ -206,7 +248,9 @@ class LocalView(QWidget):
     def _reach(self) -> float:
         """Widget pixels per long edge of the photo."""
         w, h = self.photo
-        return abs(self.view.determinant() / max(1, w * h)) ** 0.5 * max(w, h)
+        a, b, c = (self.view.map(p) for p in (QPointF(0.5, 0.5), QPointF(0.51, 0.5), QPointF(0.5, 0.51)))
+        area = abs((b - a).x() * (c - a).y() - (b - a).y() * (c - a).x()) * 1e4
+        return (area / max(1, w * h)) ** 0.5 * max(w, h)
 
     def _handles(self) -> dict[str, QPointF]:
         """The points of the current mask that can be dragged."""
@@ -250,6 +294,9 @@ class LocalView(QWidget):
             return True
         if right:
             return False
+        if self.kind in RANGE:
+            self._pick(at)
+            return True
         if self.kind == "brush":
             self._held = ("stroke", stroke)
             self._change(False, strokes=[*self.mask["strokes"], stroke])
@@ -337,7 +384,8 @@ class LocalView(QWidget):
 
     def _red(self, mask: Settings) -> QImage:
         if self._overlay is None or self._overlay[0] != mask:
-            strength = (local.draw(mask, self.photo) * 120).astype(np.uint8)
+            seen = self.look() if mask["kind"] in RANGE else None
+            strength = (local.draw(mask, self.photo, seen) * 120).astype(np.uint8)
             pixels = np.zeros((*strength.shape, 4), np.uint8)                          # blue, green, red, alpha: premultiplied
             pixels[..., 2] = pixels[..., 3] = strength
             h, w = strength.shape

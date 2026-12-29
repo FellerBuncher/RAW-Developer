@@ -9,7 +9,7 @@ import os
 import sqlite3
 import threading
 import time
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +21,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS edits (photo TEXT PRIMARY KEY, path TEXT, settings TEXT, touched TEXT, updated REAL, exported REAL);
 CREATE TABLE IF NOT EXISTS examples (photo TEXT PRIMARY KEY, scene TEXT, embedding BLOB, neutral TEXT, final TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS presets (name TEXT PRIMARY KEY, settings TEXT);
+CREATE TABLE IF NOT EXISTS versions (photo TEXT, name TEXT, settings TEXT, touched TEXT, made REAL, PRIMARY KEY (photo, name));
 """
 
 
@@ -37,7 +38,8 @@ def data_dir() -> Path:
 
 @dataclass
 class ExportOptions:
-    folder: str = ""                       # "" = a folder "JPEG" next to the photo
+    folder: str = ""                       # "" = a folder "JPEG" (or "TIFF") next to the photo
+    format: str = "JPEG"                   # or TIFF, 16 bits per colour
     quality: int = 92
     long_edge: int = 0                     # 0 = full size
     space: str = "sRGB"
@@ -46,6 +48,16 @@ class ExportOptions:
     metadata: bool = True
     location: bool = False                 # include GPS
     watermark: str = ""
+    enlarge: bool = False                  # twice as large, by the AI
+    versions: bool = False                 # every version of a photo, not just the one you see
+
+
+EXPORT_PRESETS = {
+    "Full size": {"quality": 95},
+    "Instagram": {"long_edge": 1350},
+    "Print": {"format": "TIFF", "space": "Adobe RGB", "sharpen": "strong"},
+    "Web": {"long_edge": 2048, "quality": 85},
+}
 
 
 @dataclass
@@ -67,15 +79,26 @@ class Preferences:
     last_folder: str = ""
     auto_update: bool = True
     export: ExportOptions = field(default_factory=ExportOptions)
+    export_presets: dict[str, dict] = field(default_factory=lambda: dict(EXPORT_PRESETS))
+    paper: str = "Glossy photo paper"      # what the print preview shows, or an ICC profile
 
     @classmethod
     def from_dict(cls, data: dict) -> Preferences:
-        def known(kind, values: dict) -> dict:
-            standard = kind()
-            return {f.name: values[f.name] for f in fields(kind)
-                    if f.name in values and isinstance(values[f.name], type(getattr(standard, f.name)))}
-        export = ExportOptions(**known(ExportOptions, data.get("export") or {}))
-        return cls(**{k: v for k, v in known(cls, data).items() if k != "export"}, export=export)
+        export = ExportOptions(**_known(ExportOptions, data.get("export") or {}))
+        return cls(**{k: v for k, v in _known(cls, data).items() if k != "export"}, export=export)
+
+    def preset(self, name: str) -> ExportOptions:
+        """An export preset. Folder, file name and watermark stay as they are, unless the preset has its own."""
+        now = self.export
+        return replace(ExportOptions(now.folder, name=now.name, watermark=now.watermark, metadata=now.metadata, location=now.location),
+                       **_known(ExportOptions, self.export_presets[name]))
+
+
+def _known(kind, values: dict) -> dict:
+    """What we can use of settings that another version may have written."""
+    standard = kind()
+    return {f.name: values[f.name] for f in fields(kind)
+            if f.name in values and isinstance(values[f.name], type(getattr(standard, f.name)))}
 
 
 def photo_key(path: Path) -> str:
@@ -118,6 +141,43 @@ class Store:
     def edited(self) -> dict[str, bool]:
         """photo key -> has it been exported since the last change?"""
         return {k: bool(e and e >= u) for k, u, e in self._q("SELECT photo, updated, exported FROM edits")}
+
+    # ------------------------------------------------------------------ versions
+    # The version you see is in `edits`; its row here has no settings. A photo without rows has one version.
+    def versions(self, path: Path) -> tuple[list[str], str]:
+        """The names of all versions, oldest first, and the one you see."""
+        rows = self._q("SELECT name, settings FROM versions WHERE photo = ? ORDER BY made", photo_key(path))
+        return ([n for n, _ in rows], next(n for n, s in rows if s is None)) if rows else (["Version 1"], "Version 1")
+
+    def _put_away(self, path: Path) -> None:
+        """Keep the version you see in its own row."""
+        key, (_, name) = photo_key(path), self.versions(path)
+        settings, touched = self.edit(path) or ({}, set())
+        self._q("INSERT INTO versions VALUES (?, ?, ?, ?, ?) ON CONFLICT(photo, name) DO UPDATE SET settings = excluded.settings, "
+                "touched = excluded.touched", key, name, json.dumps(changed(settings)), json.dumps(sorted(touched)), time.time())
+
+    def new_version(self, path: Path, name: str) -> None:
+        """Start another version, as a copy of the one you see."""
+        if name in self.versions(path)[0]:
+            raise ValueError(f"There already is a version “{name}”")
+        self._put_away(path)
+        self._q("INSERT INTO versions VALUES (?, ?, NULL, NULL, ?)", photo_key(path), name, time.time())
+
+    def show_version(self, path: Path, name: str) -> None:
+        if name == self.versions(path)[1]:
+            return
+        self._put_away(path)
+        settings, touched = self._q("SELECT settings, touched FROM versions WHERE photo = ? AND name = ?", photo_key(path), name)[0]
+        self.save_edit(path, complete(json.loads(settings)), set(json.loads(touched)))
+        self._q("UPDATE versions SET settings = NULL, touched = NULL WHERE photo = ? AND name = ?", photo_key(path), name)
+
+    def delete_version(self, path: Path, name: str) -> None:
+        """Not the one you see."""
+        self._q("DELETE FROM versions WHERE photo = ? AND name = ? AND settings IS NOT NULL", photo_key(path), name)
+
+    def other_versions(self, path: Path) -> dict[str, Settings]:
+        rows = self._q("SELECT name, settings FROM versions WHERE photo = ? AND settings IS NOT NULL ORDER BY made", photo_key(path))
+        return {n: complete(json.loads(s)) for n, s in rows}
 
     # ------------------------------------------------------------------ learning
     def learn(self, path: Path, example: Example) -> None:

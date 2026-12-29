@@ -6,7 +6,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import __version__, lens, looks, vision
+from . import __version__, lens, looks, nikon, restore, vision
 from .colour import SPACES
 from .export import export
 from .loader import LoadError, find_photos, load_photo
@@ -21,13 +21,16 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="RAWDeveloper", description="RAW to JPEG with AI suggestions that learn your taste.")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
-    ex = commands.add_parser("export", help="develop photos to JPEG: your saved edits, or else what the AI suggests")
+    ex = commands.add_parser("export", help="develop photos: your saved edits, or else what the AI suggests")
     ex.add_argument("source", type=Path, nargs="+", help="photos or folders")
-    ex.add_argument("-o", "--output", type=Path, help="destination folder (default: JPEG next to the photos)")
+    ex.add_argument("-o", "--output", type=Path, help="destination folder (default: JPEG or TIFF next to the photos)")
+    ex.add_argument("--for", dest="target", metavar="PRESET", help="one of your export presets, such as Instagram or Print")
     ex.add_argument("-r", "--recursive", action="store_true", help="include sub-folders")
     ex.add_argument("--include-jpeg", action="store_true", help="also JPEG, TIFF and PNG files")
     ex.add_argument("--no-ai", action="store_true", help="photos without edits: only the standard rendering")
     ex.add_argument("--preset", help="apply one of your presets instead")
+    ex.add_argument("--tiff", action="store_true", help="16-bit TIFF instead of JPEG")
+    ex.add_argument("--enlarge", action="store_true", help="twice as large, with AI")
     ex.add_argument("--quality", type=int, choices=range(1, 101), metavar="1-100")
     ex.add_argument("--long-edge", type=int, metavar="PIXELS")
     ex.add_argument("--space", choices=SPACES)
@@ -56,8 +59,12 @@ def _export(args) -> int:
         return 2
     photos = [p for s in args.source for p in (find_photos(s, args.recursive, args.include_jpeg) if s.is_dir() else [s])]
     chosen = {"folder": str(args.output) if args.output else None, "quality": args.quality,
-              "long_edge": args.long_edge, "space": args.space}
-    options = replace(store.load_preferences().export, **{k: v for k, v in chosen.items() if v is not None})
+              "long_edge": args.long_edge, "space": args.space, "format": "TIFF" if args.tiff else None, "enlarge": args.enlarge or None}
+    prefs = store.load_preferences()
+    if args.target and args.target not in prefs.export_presets:
+        print(f"No export preset named {args.target!r}. Yours: {', '.join(prefs.export_presets)}", file=sys.stderr)
+        return 2
+    options = replace(prefs.preset(args.target) if args.target else prefs.export, **{k: v for k, v in chosen.items() if v is not None})
     failed = 0
     for n, path in enumerate(photos, 1):
         try:
@@ -78,6 +85,7 @@ def _check() -> int:
     found = lens.exact(lens.Optics("Canon", "Canon EOS 7D", "EF50mm f/1.8 STM", 50, 2))
     fine = {"scene model": seen.embedding is not None, "subject model": subject.max() > 0.5, "sky model": vision.sky(picture) is not None,
             "removal model": vision.fill(picture, picture[..., 0] > 150).shape == picture.shape,
+            "enlarging model": restore.enlarge(picture).shape == (480, 640, 3), "Nikon lenses": len(nikon._known()[1]) > 500,
             "lens profiles": bool(found), "film looks": len(looks.groups()["Colour film"]) > 0}
     print(f"RAW Developer {__version__}: " + ", ".join(f"{name} {'ok' if ok else 'MISSING'}" for name, ok in fine.items()))
     return 0 if all(fine.values()) else 1

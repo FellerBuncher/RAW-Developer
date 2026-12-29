@@ -16,10 +16,21 @@ import numpy as np
 
 PROFILES = Path(__file__).parent / "models" / "lenses.xml.gz"
 GRID = 400                       # long edge of the correction map; it is smooth, so it scales to any size
-SAME = {"contemporary": "c", "art": "a", "sports": "s", "mkii": "ii", "canon": "", "sigma": "", "apo": "", "macro": "", "mm": ""}
+SAME = {                         # words that mean the same, and words that never tell two lenses apart
+    "contemporary": "c", "sports": "s", "mkii": "ii",
+    **dict.fromkeys("a art canon sigma nikon nikkor zoom ed if apo macro asp aspherical mm".split(), ""),
+}
 TWINS = {                        # the same glass under another name
     "ef 70-200 2.8 l is iii usm": "ef 70-200 2.8 l is ii usm", "ef 135 2 l usm": "ef 135 2 l",
-    "18-300 3.5-6.3 dc os hsm c": "18-300 3.5-6.3 dc os hsm",
+    "18-300 3.5-6.3 dc os hsm c": "18-300 3.5-6.3 dc os hsm", "18-200 3.5-6.3 dc os hs c": "18-200 3.5-6.3 dc os hsm",
+    "17-70 2.8-4.5 dc hsm": "17-70 2.8-4.5 dc", "50-500 4-6.3 ex rf hsm": "50-500 4-6.3 ex dg hsm",
+    "15-30 3.5-4.5 ex dg df": "15-30 3.5-4.5 ex dg", "20 1.8 ex dg rf": "20 1.8 ex dg", "100-300 4 ex hsm": "100-300 4 ex dg hsm",
+    "8 3.5 ex dg circular fisheye": "8 3.5 ex dg circular", "17-35 2.8-4 ex": "17-35 2.8-4 ex dg",
+    **{f"af {name}": f"af {name} d" for name in (               # Nikon only added a chip that tells the distance
+        "20 2.8", "24 2.8", "35 2", "50 1.4", "50 1.8", "85 1.8", "180 2.8", "135 2 dc", "60 2.8 micro", "105 2.8 micro",
+        "28-70 3.5-4.5")},
+    "af 50 1.8 n": "af 50 1.8 d", "af 70-210 4-5.6 d": "af 70-210 4-5.6", "af 35-70 2.8 d n": "af 35-70 2.8 d",
+    "af-s dx 18-55 3.5-5.6 g ii": "af-s dx 18-55 3.5-5.6 g", "af-s 200-400 4 g vr ii": "af-s vr 200-400 4 g",
 }
 _lock = threading.Lock()
 
@@ -46,6 +57,8 @@ def _db() -> tuple[lensfunpy.Database, dict[frozenset[str], list]]:
 def _words(name: str) -> frozenset[str]:
     """What identifies a lens, however it is written: EF70-200mm f/4L USM = Canon EF 70-200mm f/4L USM."""
     name = re.sub(r"\bf/?(?=\d)|1:(?=\d)|\(.*?\)|\.0\b|(?<= )0\d\d$", " ", name.lower().strip())     # 015: Sigma's year
+    if "nikkor" in name:                                     # some profiles end with Nikon's number for the lens
+        name = re.sub(r"(?<!mm) \d\d\d?$", "", name)
     return frozenset(w for w in (SAME.get(w, w) for w in re.findall(r"\d+(?:\.\d+)?|[a-z]+", name)) if w)
 
 

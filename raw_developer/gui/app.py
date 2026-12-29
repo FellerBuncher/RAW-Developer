@@ -32,11 +32,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import local, looks, metadata, pipeline, sidecar, vision
+from .. import local, looks, metadata, paper, pipeline, sidecar, vision
 from ..export import export
 from ..loader import IMAGE_EXTENSIONS, Photo, find_photos, load_photo, load_preview
 from ..params import LENS, NO_AI, ONE_PHOTO, PARAMS, Settings, complete, defaults, in_panel
-from ..store import Store, photo_key
+from ..store import ExportOptions, Store, photo_key
 from ..suggest import Advice, Advisor, better_sky
 from ..tags import TagIndex
 from . import theme
@@ -47,6 +47,7 @@ from .jobs import Jobs, Rendered, Renderer, RenderRequest, to_qimage
 from .session import Session, make_example
 from .side import SidePanel
 from .sliders import Track
+from .tools import Tools, as_shot
 from .topbar import TopBar
 from .updates import Updates
 
@@ -71,6 +72,7 @@ class MainWindow(QMainWindow):
         self.session: Session | None = None
         self.loaded: OrderedDict[Path, Photo] = OrderedDict()
         self.clipboard: Settings | None = None
+        self._as_shot: tuple[Photo, np.ndarray] | None = None
         self._whole_is_old = False
         self._exporting = 0
         self._scan = 0
@@ -79,6 +81,7 @@ class MainWindow(QMainWindow):
         self._save_timer = QTimer(self, singleShot=True, interval=800)
         self._save_timer.timeout.connect(self.save)
         self._build()
+        self.tools = Tools(self)
         self._shortcuts()
         self.updates = Updates(self.jobs, self.prefs.auto_update, self)
         self.updates.available.connect(self._offer_update)
@@ -134,11 +137,16 @@ class MainWindow(QMainWindow):
         self.top.redo.connect(self.redo)
         self.top.zoom.connect(self.canvas.toggle_zoom)
         self.top.export.connect(self.export_selected)
+        self.top.export_menu.connect(self._fill_exports)
+        self.top.tools_menu.connect(lambda menu: self.tools.fill(menu))
+        self.top.paper_menu.connect(self._fill_papers)
+        self.top.paper.connect(lambda _: self.refresh())
         self.top.preferences.connect(self.edit_preferences)
         self.canvas.view_changed.connect(self.refresh)
         self.canvas.crop_changed.connect(lambda crop, done: self.change({"crop": self._tidy(crop)}, done))
         self.canvas.dropped.connect(lambda p: self.open_path(Path(p)))
         self.strip.opened.connect(self.open_photo)
+        self.strip.menu_wanted.connect(self._strip_menu)
         self.strip.selectionModel().selectionChanged.connect(lambda *_: self.side.set_count(len(self.strip.selectedIndexes())))
         self.update_button.clicked.connect(lambda: self.updates.clicked())
         self.side.changed.connect(self.change)
@@ -146,6 +154,7 @@ class MainWindow(QMainWindow):
         self.side.reset.connect(self.reset)
         self.side.folded.connect(self._folded)
         self.side.preset_menu.connect(self._fill_presets)
+        self.side.version_menu.connect(lambda menu: self.tools.fill_versions(menu))
         self.side.copy.connect(self.copy_settings)
         self.side.paste.connect(self.paste_settings)
         self._connect_panels()
@@ -156,7 +165,7 @@ class MainWindow(QMainWindow):
         self.side.looks.remove_wanted.connect(self.remove_lut)
         self.side.lens.chosen.connect(self.refresh)
         tool = self.canvas.tool = self.side.local
-        tool.locate = self.canvas.place_tool
+        tool.locate, tool.look = self.canvas.place_tool, self._seen
         tool.redraw.connect(self.canvas.update)
         tool.started.connect(lambda: self.side.crop.crop.setChecked(False))
         tool.find_wanted.connect(self.find)
@@ -208,7 +217,8 @@ class MainWindow(QMainWindow):
         add("F11", full_screen, True)
         for keys, action in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo),
                              ("Ctrl+C", self.copy_settings), ("Ctrl+V", self.paste_settings), ("A", lambda: self.ask_ai(None)),
-                             ("\\", self.top.before.click), ("Y", self.top.split.click), ("Z", self.canvas.toggle_zoom),
+                             ("\\", self.top.before.click), ("Y", self.top.split.click), ("S", self.top.proof.click),
+                             ("Z", self.canvas.toggle_zoom),
                              ("R", lambda: self.side.crop.crop.click()),
                              ("O", lambda: self.side.clipping.click()), ("P", lambda: self.side.focus.click()),
                              ("F", full_screen),
@@ -345,6 +355,7 @@ class MainWindow(QMainWindow):
             self.side.crop.crop.setChecked(False)
         self.canvas.clear("Loading…")
         self.side.show_settings(settings)
+        self.tools.show_name()
         self.side.show_advice(Advice())
         self.side.scene.setText(" ")
         self.side.why.setText("")
@@ -419,8 +430,10 @@ class MainWindow(QMainWindow):
                 self._load_full(s)
         size = (max(1, round((area[2] - area[0]) * c.full[0] * scale)), max(1, round((area[3] - area[1]) * c.full[1] * scale)))
         self._whole_is_old = area != WHOLE
-        self.renderer.request(RenderRequest(photo, s.settings, size, area, not cropping,
-                                            before=c.compare != "after", after=c.compare != "before", draft=draft))
+        self.renderer.request(RenderRequest(photo, s.settings, size, area, not cropping, before=c.compare != "after",
+                                            after=c.compare != "before", draft=draft, paper=self._paper()))
+        if not draft:
+            self.tools.quieten(s, photo)
 
     def _load_full(self, session: Session) -> None:
         if getattr(session, "_loading_full", False) or not session.photo:
@@ -444,14 +457,44 @@ class MainWindow(QMainWindow):
         self.canvas.show_render(result)
         if r.area == WHOLE:
             self.side.histogram.show_data(result.histogram)
-            if not r.draft and r.cropped and result.after and r.settings == s.settings and s.changed:
+            if not r.draft and r.cropped and not r.paper and result.after and r.settings == s.settings and s.changed:
                 self.model.set_thumb(s.path, result.after.scaled(240, 240, Qt.AspectRatioMode.KeepAspectRatio,
                                                                 Qt.TransformationMode.SmoothTransformation))
         elif self._whole_is_old and not r.draft:            # update what shows around the zoomed part while panning
             self._whole_is_old = False
             c = self.canvas
             self.renderer.request(RenderRequest(s.photo, s.settings, (1000, 1000), before=c.compare != "after",
-                                                after=c.compare != "before"))
+                                                after=c.compare != "before", paper=self._paper()))
+
+    # ------------------------------------------------------------------ print preview
+    def _paper(self) -> str:
+        return self.prefs.paper if self.top.proof.isChecked() else ""
+
+    def _fill_papers(self, menu: QMenu) -> None:
+        menu.clear()
+        own = self.prefs.paper
+        for name in [*paper.PAPERS, *([] if own in paper.PAPERS else [own])]:
+            item = menu.addAction(name if name in paper.PAPERS else Path(name).stem, lambda n=name: self._use_paper(n))
+            item.setCheckable(True)
+            item.setChecked(name == own)
+        menu.addSeparator()
+        menu.addAction("Profile of a printer or print shop (ICC)…", self._choose_profile)
+
+    def _choose_profile(self) -> None:
+        file, _ = QFileDialog.getOpenFileName(self, "Printer profile", "", "ICC profiles (*.icc *.icm)")
+        if not file:
+            return
+        try:
+            self.say(f"Shows the colours of {paper.check(file)}")
+        except ValueError as exc:
+            return QMessageBox.warning(self, "Printer profile", str(exc))
+        self._use_paper(file)
+
+    def _use_paper(self, name: str) -> None:
+        self.prefs.paper = name
+        self.store.save_preferences(self.prefs)
+        self.top.proof.setChecked(True)
+        self.refresh()
 
     def _compare(self, mode: str) -> None:
         self.canvas.compare = mode
@@ -713,6 +756,14 @@ class MainWindow(QMainWindow):
 
         self.jobs.run(work, done, self.say, priority=3)
 
+    def _seen(self) -> np.ndarray | None:
+        s = self.session
+        if not s or not s.photo:
+            return None
+        if self._as_shot is None or self._as_shot[0] is not s.photo:
+            self._as_shot = s.photo, as_shot(s.photo, s.settings)
+        return self._as_shot[1]
+
     def remove_object(self, mask: Settings, whole: bool) -> None:
         s = self.session
         if not s or not s.photo:
@@ -842,14 +893,38 @@ class MainWindow(QMainWindow):
         if not paths:
             return self.say("Select a photo first")
         self.save()
-        dialog = ExportDialog(self, self.prefs.export, len(paths))
+        dialog = ExportDialog(self, self.prefs, len(paths))
         if dialog.exec():
-            self.prefs.export = dialog.result_options()
+            self.prefs.export, self.prefs.export_presets = dialog.result_options(), dialog.presets
             self.store.save_preferences(self.prefs)
-            self.export_photos(paths)
+            self.export_photos(paths, self.prefs.export)
+        else:
+            self.store.save_preferences(self.prefs)
 
-    def export_photos(self, paths: list[Path]) -> None:
-        options = replace(self.prefs.export)
+    def _fill_exports(self, menu: QMenu) -> None:
+        menu.clear()
+        for name in self.prefs.export_presets:
+            menu.addAction(name, lambda n=name: self._export_as(n))
+        menu.addSeparator()
+        menu.addAction("Export…", self.export_selected)
+
+    def _export_as(self, preset: str) -> None:
+        paths = self.strip.selected()
+        if not paths:
+            return self.say("Select a photo first")
+        self.save()
+        self.export_photos(paths, self.prefs.preset(preset))
+
+    def _strip_menu(self, where) -> None:
+        menu = QMenu(self)
+        self.tools.fill(menu)
+        menu.addSeparator()
+        menu.addAction("Export…", self.export_selected).setEnabled(bool(self.strip.selected()))
+        menu.exec(where)
+        menu.deleteLater()
+
+    def export_photos(self, paths: list[Path], options: ExportOptions) -> None:
+        options = replace(options)
         if self.session and self.session.path in paths:       # what you export is what you meant
             self._learn(self.session)
 
@@ -858,7 +933,13 @@ class MainWindow(QMainWindow):
             self.model.state[path] = "exported"
             self.model.refresh(path)
 
-        self._batch(paths, lambda p: export(p, self._starting_point(p)[0], options), "Exporting", done)
+        def one(path: Path) -> Path:
+            others = self.store.other_versions(path) if options.versions else {}
+            for name, settings in others.items():
+                export(path, settings, options, name)
+            return export(path, self._starting_point(path)[0], options, self.store.versions(path)[1] if others else "")
+
+        self._batch(paths, one, "Exporting", done)
 
     # ------------------------------------------------------------------ preferences and updates
     def _folded(self, panel: str, open_: bool) -> None:
@@ -904,7 +985,8 @@ class MainWindow(QMainWindow):
             return event.ignore()
         self._leave()
         self.renderer.stop()
-        for jobs in (self.export_jobs, self.thumb_jobs):
+        self.session = None                                   # stops the AI noise reduction
+        for jobs in (self.export_jobs, self.thumb_jobs, self.tools.heavy):
             jobs.stop()
         self.jobs.pool.waitForDone(8000)                      # learning from the last photo
         self.updates.install(self._relaunch)

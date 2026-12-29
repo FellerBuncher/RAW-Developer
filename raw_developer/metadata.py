@@ -8,10 +8,12 @@ from pathlib import Path
 import rawpy
 from PIL import Image
 
+from . import nikon
 from .lens import Optics
 
 EXIF_IFD, GPS_IFD = 0x8769, 0x8825
 MAIN = {0x010E, 0x010F, 0x0110, 0x0132, 0x013B, 0x8298}      # description, make, model, date, artist, copyright
+MERGED = "RAW Developer merge"      # in the Software tag of the files merge.py makes
 SKIP = {0x927C, 0xA005, 0xA002, 0xA003, 0xA001, 0x9286}      # maker note, interoperability, size, colour space, comment
 
 
@@ -54,14 +56,28 @@ def _source(path: Path) -> tuple[Image.Exif, dict, dict]:
     return exif, dict(exif.get_ifd(EXIF_IFD)), dict(exif.get_ifd(GPS_IFD))
 
 
+def read(path: Path) -> tuple[Image.Exif, dict, dict]:
+    """Main, exposure and GPS tags; empty when the file has none we can read."""
+    try:
+        return _source(path)
+    except Exception:
+        return Image.Exif(), {}, {}
+
+
+def _lens(main, d: dict) -> str:
+    """Name of the lens. Nikon SLRs only write the likes of "24.0-70.0 mm f/2.8" where the name belongs."""
+    name = str(d.get(0xA434) or "").strip("\0 ")
+    if str(main.get(0x010F, "")).lower().startswith("nikon") and (not name or name[0].isdigit()):
+        name = nikon.lens_name(d.get(0x927C) or b"", str(main.get(0x0110, "")).strip("\0 ")) or name
+    return name
+
+
 def optics(path: Path, raw: rawpy.RawPy) -> Optics:
     """Camera and lens for the lens correction; LibRaw fills in what the EXIF does not say."""
-    try:
-        main, d, _ = _source(path)
-    except Exception:
-        main, d = {}, {}
-    maker, camera, name = (str(v or "").strip("\0 ") for v in (main.get(0x010F), main.get(0x0110), d.get(0xA434) or raw.lens.model))
-    return Optics(maker, camera, name, float(d.get(0x920A) or raw.other.focal_length or 0), float(d.get(0x829D) or raw.other.aperture or 0))
+    main, d, _ = read(path)
+    maker, camera = (str(main.get(tag) or "").strip("\0 ") for tag in (0x010F, 0x0110))
+    return Optics(maker, camera, _lens(main, d) or raw.lens.model.strip("\0 "),
+                  float(d.get(0x920A) or raw.other.focal_length or 0), float(d.get(0x829D) or raw.other.aperture or 0))
 
 
 def _canon_af(path: Path) -> tuple[int, ...] | None:
@@ -85,29 +101,37 @@ def _canon_af(path: Path) -> tuple[int, ...] | None:
     return struct.unpack_from(f"{end}{number(at - 4)}h", data, number(at)) if at else None
 
 
+def _canon_points(path: Path) -> list[list[float]]:
+    d = _canon_af(path)
+    n, wide, high = d[2], d[6] & 0xFFFF, d[7] & 0xFFFF
+    sizes_x, sizes_y, xs, ys = (d[8 + i * n:8 + (i + 1) * n] for i in range(4))
+    bits = d[8 + 4 * n:8 + 4 * n + (n + 15) // 16]
+    return [[0.5 + xs[i] / wide, 0.5 - ys[i] / high, sizes_x[i] / wide, sizes_y[i] / high]
+            for i in range(n) if bits[i // 16] >> (i % 16) & 1]
+
+
 def focus_points(path: Path, flip: int = 0) -> list[list[float]]:
-    """Where the camera focused: centre, width and height in fractions of the photo. Canon only, otherwise empty."""
+    """Where the camera focused: centre, width and height in fractions of the photo. Canon and Nikon only, otherwise empty."""
     try:
-        d = _canon_af(path)
-        n, wide, high = d[2], d[6] & 0xFFFF, d[7] & 0xFFFF
-        sizes_x, sizes_y, xs, ys = (d[8 + i * n:8 + (i + 1) * n] for i in range(4))
-        bits = d[8 + 4 * n:8 + 4 * n + (n + 15) // 16]
-        points = [[0.5 + xs[i] / wide, 0.5 - ys[i] / high, sizes_x[i] / wide, sizes_y[i] / high]
-                  for i in range(n) if bits[i // 16] >> (i % 16) & 1]
-    except (OSError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError, struct.error):
+        points = nikon.focus_points(read(path)[1][0x927C]) if path.suffix.lower() in (".nef", ".nrw") else _canon_points(path)
+    except Exception:
         return []
     turned = {3: lambda x, y, w, h: [1 - x, 1 - y, w, h], 5: lambda x, y, w, h: [y, 1 - x, h, w],
               6: lambda x, y, w, h: [1 - y, x, h, w]}.get(flip)
     return [turned(*p) for p in points] if turned else points
 
 
+def merged(path: Path) -> tuple[float, float] | None:
+    """Brightness and colour temperature that belong to a photo we merged ourselves; None for any other."""
+    main, _, _ = read(path)
+    software = str(main.get(0x0131, "")).strip("\0 ")
+    return (float(main.get(0xC62A) or 0), float(software.split()[-1])) if software.startswith(MERGED) else None
+
+
 def for_export(path: Path, location: bool = False) -> Image.Exif:
-    """EXIF for the exported JPEG; empty when the file has none we can read."""
+    """EXIF for the exported picture; empty when the file has none we can read."""
     out = Image.Exif()
-    try:
-        main, details, gps = _source(path)
-    except Exception:
-        main, details, gps = Image.Exif(), {}, {}
+    main, details, gps = read(path)
     for tag in MAIN:
         if main.get(tag) not in (None, ""):
             out[tag] = main[tag]
@@ -120,14 +144,11 @@ def for_export(path: Path, location: bool = False) -> Image.Exif:
 
 def summary(path: Path) -> dict[str, str]:
     """Camera, lens and exposure in words, for the info line."""
-    try:
-        main, d, _ = _source(path)
-    except Exception:
-        return {}
+    main, d, _ = read(path)
     shutter = float(d.get(0x829A) or 0)
     return {k: v for k, v in {
         "camera": str(main.get(0x0110, "")).strip("\0 "),
-        "lens": str(d.get(0xA434, "")).strip("\0 "),
+        "lens": _lens(main, d),
         "focal": f"{float(d[0x920A]):.0f} mm" if d.get(0x920A) else "",
         "aperture": f"f/{float(d[0x829D]):.1f}" if d.get(0x829D) else "",
         "shutter": (f"1/{1 / shutter:.0f} s" if shutter < 0.4 else f"{shutter:g} s") if shutter else "",

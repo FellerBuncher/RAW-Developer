@@ -116,6 +116,7 @@ class SidePanel(QWidget):
     reset = Signal(list)                        # setting names
     folded = Signal(str, bool)
     preset_menu = Signal(QMenu)                 # fill it, it is about to open
+    version_menu = Signal(QMenu)
     copy = Signal()
     paste = Signal()
     overlays = Signal(bool, bool)               # show clipping, show focus points
@@ -139,15 +140,17 @@ class SidePanel(QWidget):
         self.scene = QLabel(" ", objectName="Scene")
         self.why = QLabel("", objectName="Muted")
         self.why.setWordWrap(True)
-        presets = QToolButton(text="Presets ▾")
-        menu = QMenu(presets)
-        menu.setToolTipsVisible(True)
-        menu.aboutToShow.connect(lambda: self.preset_menu.emit(menu))
-        presets.setMenu(menu)
-        presets.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        row = QHBoxLayout()
-        row.setSpacing(5)
-        row.addWidget(presets, 1)
+        presets, self.versions = QToolButton(text="Presets ▾"), QToolButton(text="Versions ▾")
+        self.versions.setToolTip("Several edits of the same photo, without copying the file")
+        menus, row = QHBoxLayout(), QHBoxLayout()
+        for button, signal in ((presets, self.preset_menu), (self.versions, self.version_menu)):
+            menu = QMenu(button)
+            menu.aboutToShow.connect(lambda menu=menu, signal=signal: signal.emit(menu))
+            button.setMenu(menu)
+            button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menus.addWidget(button, 1)
+        for line in (menus, row):
+            line.setSpacing(5)
         for text, tip, signal in (("Copy", "Copy these settings (Ctrl+C)", self.copy),
                                   ("Paste", "Paste onto the selected photos (Ctrl+V)", self.paste)):
             b = QToolButton(text=text)
@@ -158,7 +161,7 @@ class SidePanel(QWidget):
         clear.setToolTip("Back to the undeveloped photo")
         clear.clicked.connect(lambda: self.reset.emit(["*"]))
         row.addWidget(clear, 1)
-        for b in (presets, clear, *(row.itemAt(i).widget() for i in (1, 2))):
+        for b in (presets, self.versions, *(row.itemAt(i).widget() for i in range(3))):
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self.scroll = QScrollArea()
@@ -173,6 +176,7 @@ class SidePanel(QWidget):
         for w in (self.histogram, self.ai, self.scene, self.why):
             head.addWidget(w)
         head.insertLayout(1, marks)
+        head.addLayout(menus)
         head.addLayout(row)
         box.addLayout(head)
         box.addWidget(self.scroll, 1)
@@ -258,7 +262,7 @@ class SidePanel(QWidget):
         self.local.photo = photo.full_size
         self.focus.setText("Focus points" if photo.focus else "Focus points: none")
         self.focus.setToolTip("Where the camera focused (P)" if photo.focus else
-                              "This photo does not say where the camera focused; Canon RAW files usually do")
+                              "This photo does not say where the camera focused; RAW files of Canon and mirrorless Nikon cameras do")
 
     def show_advice(self, advice: Advice) -> None:
         for key, row in self.rows.items():

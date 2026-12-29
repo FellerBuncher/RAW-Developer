@@ -40,6 +40,7 @@ class Photo:
     noise: float = 0.0                      # measured at full resolution, relative to mid-grey
     optics: lens.Optics | None = None       # None: nothing known, or not a RAW file
     focus: list = field(default_factory=list)      # focus points, see metadata.focus_points
+    quiet: np.ndarray | None = None         # the same pixels without noise, once restore.prepare has made them
     _clean: tuple | None = None
 
     @property
@@ -50,11 +51,15 @@ class Photo:
     def clean(self, s: Settings) -> np.ndarray:
         """The pixels with lens errors corrected, objects removed and spots healed; the last result is kept."""
         model = lens.profile(self.optics) if s["lens"] and self.optics else ""
-        by_hand = s["distortion"], s["lens_light"]
-        if not (model or any(by_hand) or s["spots"] or s["removed"]):
+        by_hand, quiet = (s["distortion"], s["lens_light"]), s["noise_ai"] / 100 if self.quiet is not None else 0
+        if not (model or any(by_hand) or quiet or s["spots"] or s["removed"]):
             return self.pixels
-        key, repairs, kept = (model, by_hand), (s["removed"], s["spots"]), self._clean
-        straight = kept[1] if kept and kept[0] == key else lens.correct(self.pixels, self.optics, model, *by_hand)
+        key, repairs, kept = (model, by_hand, quiet), (s["removed"], s["spots"]), self._clean
+        if kept and kept[0] == key:
+            straight = kept[1]
+        else:
+            pixels = cv2.addWeighted(self.pixels, 1 - quiet, self.quiet, quiet, 0) if quiet else self.pixels
+            straight = lens.correct(pixels, self.optics, model, *by_hand) if model or any(by_hand) else pixels
         if kept and kept[0] == key and kept[2] == repairs:
             return kept[3]
         healed = local.heal(local.without(straight, s["removed"]), s["spots"])
@@ -154,7 +159,11 @@ def _load_raw(path: Path, full: bool) -> Photo:
     # Highlight blending makes LibRaw scale to the strongest white-balance gain; undo that so 1.0 = clipping.
     pixels = _shrink(rgb, full).astype(np.float32)
     pixels *= max(gains) / min(gains) / 65535
-    return Photo(path, pixels, full_size, kelvin, _match_brightness(pixels, preview), True, iso, noise, optics, focus)
+    if path.suffix.lower() == ".dng" and (ours := metadata.merged(path)):
+        base_ev, kelvin = ours
+    else:
+        base_ev = _match_brightness(pixels, preview)
+    return Photo(path, pixels, full_size, kelvin, base_ev, True, iso, noise, optics, focus)
 
 
 def _match_brightness(pixels: np.ndarray, preview: Image.Image | None) -> float:

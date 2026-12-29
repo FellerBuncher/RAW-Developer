@@ -84,7 +84,7 @@ class Canvas(QWidget):
 
     def place_tool(self) -> None:
         r, m = self.picture_rect(), self.placement
-        photo = QTransform(m[0, 0], m[1, 0], m[0, 1], m[1, 1], m[0, 2], m[1, 2])
+        photo = QTransform(*(float(v) for v in (m / m[2, 2]).T.ravel()))
         self.tool.place(photo * QTransform(r.width(), 0, 0, r.height(), r.x(), r.y()), r)
 
     def _tool(self):

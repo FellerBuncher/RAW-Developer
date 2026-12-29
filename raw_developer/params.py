@@ -64,11 +64,15 @@ PARAMS: dict[str, Param] = {p.key: p for p in [
     *_MIXER,
     *_GRADING,
     Param("grade_balance", "Balance", "grading", ai=False, group="Balance"),
-    Param("sharpen", "Sharpening", "detail", 0, 150, 40),
-    Param("sharpen_radius", "Radius", "detail", 0.5, 3, 1, 0.1, 1, ai=False),
-    Param("sharpen_mask", "Masking", "detail", 0, 100, 20, tip="Keep smooth areas free of sharpening"),
-    Param("noise", "Noise reduction", "detail", 0, 100, 0),
-    Param("noise_colour", "Colour noise", "detail", 0, 100, 25),
+    Param("sharpen", "Sharpening", "detail", 0, 150, 40, group="Unsharp mask", tip="Amount of the unsharp mask"),
+    Param("sharpen_radius", "Radius", "detail", 0.5, 3, 1, 0.1, 1, ai=False, group="Unsharp mask",
+          tip="In pixels. Small for fine detail, large for soft photos"),
+    Param("sharpen_mask", "Threshold", "detail", 0, 100, 20, group="Unsharp mask",
+          tip="Keeps smooth areas such as sky free of sharpening"),
+    Param("noise_ai", "AI noise reduction", "detail", 0, 100, 0, ai=False, group="Noise",
+          tip="Removes noise and keeps the detail. For high ISO; takes a minute or more per photo"),
+    Param("noise", "Noise reduction", "detail", 0, 100, 0, group="Noise", tip="Quick smoothing"),
+    Param("noise_colour", "Colour noise", "detail", 0, 100, 25, group="Noise"),
     Param("vignette", "Vignette", "effects", tip="Left: darker corners"),
     Param("grain", "Grain", "effects", 0, 100, 0, ai=False),
     Param("art_amount", "Style strength", "art", 0, 100, 100, ai=False),
@@ -81,6 +85,8 @@ PARAMS: dict[str, Param] = {p.key: p for p in [
     Param("leak", "Light leak", "art", 0, 100, 0, ai=False),
     Param("border", "Border", "art", ai=False, tip="Left: black, right: white"),
     Param("angle", "Straighten", "geometry", -15, 15, 0, 0.1, 1, tip="In degrees"),
+    Param("vertical", "Vertical", "geometry", group="Perspective", tip="Makes leaning buildings upright"),
+    Param("horizontal", "Horizontal", "geometry", ai=False, group="Perspective", tip="Turns a wall you photographed from the side"),
     Param("distortion", "Distortion", "geometry", ai=False, group="Lens by hand", tip="Right: straighten lines that bulge out"),
     Param("lens_light", "Dark corners", "geometry", ai=False, group="Lens by hand", tip="Right: brighten the corners"),
 ]}
@@ -91,10 +97,10 @@ EXTRAS: dict[str, Any] = {
     "removed": None,
     "curve": None, "curve_r": None, "curve_g": None, "curve_b": None,
 }
-ONE_PHOTO = {"crop", "rotate", "flip", "angle", "masks", "spots", "removed"}       # never copied to another photo
+ONE_PHOTO = {"crop", "rotate", "flip", "angle", "vertical", "horizontal", "masks", "spots", "removed"}       # never copied to another photo
 LENS = {"lens", "distortion", "lens_light"}         # copied, but not in presets
-SHAPE = (ONE_PHOTO | LENS) - {"masks"}              # what happens before developing
-NO_AI = {"look_amount", "vapour", "distortion", "lens_light"} | {k for k, p in PARAMS.items() if p.panel == "art"}
+SHAPE = (ONE_PHOTO | LENS | {"noise_ai"}) - {"masks"}              # what happens before developing
+NO_AI = {"look_amount", "vapour", "noise_ai", "horizontal", "distortion", "lens_light"} | {k for k, p in PARAMS.items() if p.panel == "art"}
 # What a mask can change. Its sliders start at 0 and are added to those of the photo.
 LOCAL = {k: replace(PARAMS[k], lo=-abs(PARAMS[k].hi), default=0) for k in (
     "exposure", "contrast", "highlights", "shadows", "whites", "blacks", "temp", "tint", "vibrance", "saturation",

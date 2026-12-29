@@ -114,12 +114,13 @@ class _Tile(QStyledItemDelegate):
         state = model.state.get(path)
         if state:
             q.setPen(QColor(OK if state == "exported" else MUTED))
-            q.drawText(foot, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "✓ JPEG" if state == "exported" else "edited")
+            q.drawText(foot, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "exported" if state == "exported" else "edited")
         q.restore()
 
 
 class Filmstrip(QListView):
     opened = Signal(object)
+    menu_wanted = Signal(object)                       # where on the screen
 
     def __init__(self, model: PhotoModel):
         super().__init__(objectName="Filmstrip")
@@ -148,6 +149,9 @@ class Filmstrip(QListView):
         row = self.currentIndex().row() + by
         if 0 <= row < self.model().rowCount():
             self.go(self.model().photos[row])
+
+    def contextMenuEvent(self, e) -> None:
+        self.menu_wanted.emit(e.globalPos())
 
     def wheelEvent(self, e) -> None:
         bar = self.horizontalScrollBar()

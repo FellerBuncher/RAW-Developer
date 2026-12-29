@@ -22,7 +22,7 @@ def _gradient_for(p: Param) -> list[QColor] | None:
         return [QColor("#4a86e8"), QColor("#8d8d8d"), QColor("#f0b13c")]
     if p.key == "tint":
         return [QColor("#4fae5a"), QColor("#8d8d8d"), QColor("#c05cc0")]
-    if p.key.endswith("_hue") and p.key.startswith("grade_"):
+    if p.key.endswith("_hue"):
         return [hsv(h) for h in range(0, 361, 60)]
     part, _, name = p.key.partition("_")
     if name in HUES:

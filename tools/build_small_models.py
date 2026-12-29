@@ -1,6 +1,6 @@
-"""Makes models/sky.onnx, and models/u2netp.onnx and models/migan.onnx in half precision.
+"""Makes models/sky.onnx, and models/u2netp.onnx, models/migan.onnx and models/realesr-general-x4v3.onnx in half precision.
 
-    python tools/build_small_models.py <u2netp.onnx> <skysegsmall_sim-opt-fp16.bin> <migan_pipeline_v2.onnx>
+    python tools/build_small_models.py <u2netp.onnx> <skysegsmall_sim-opt-fp16.bin> <migan_pipeline_v2.onnx> <realesr-general-x4v3.onnx>
 
 The sky finder (MIT, xiongzhu666) is a U²-Netp that was only published for another library, ncnn. Its layers are the same
 as those of the subject finder, so its weights go into a copy of that network.
@@ -51,6 +51,7 @@ for node in (n for n in sky.graph.node if n.op_type == "Conv"):
     weight.CopyFrom(numpy_helper.from_array(values.astype(np.float32), weight.name))
     bias.CopyFrom(numpy_helper.from_array(offsets.copy(), bias.name))
 assert at == len(data)
-for name, model in (("u2netp.onnx", subject), ("sky.onnx", sky), ("migan.onnx", onnx.load(sys.argv[3]))):
+for name, model in (("u2netp.onnx", subject), ("sky.onnx", sky), ("migan.onnx", onnx.load(sys.argv[3])),
+                    ("realesr-general-x4v3.onnx", onnx.load(sys.argv[4]))):
     onnx.save(shrink(model), MODELS / name)
     print(name, (MODELS / name).stat().st_size)
