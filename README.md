@@ -123,12 +123,16 @@ the preview.
 
 ## Cameras and lens corrections
 
-RAW files of all common cameras, including Canon (CR2, CR3) and Nikon (NEF; D, Z and Coolpix).
+RAW files of the common cameras, with Canon (CR2, CR3) and Nikon (NEF; D, Z and Coolpix) first. Support for Sony cameras is
+**not planned**.
 
 Distortion, colour fringes and dark corners are corrected with the measurements of [Lensfun](https://lensfun.github.io):
 more than 1500 lenses, including most Canon EF and EF-S, Nikon F and Z, and Sigma lenses for both. Nikon
 SLRs do not write the name of the lens; the app works it out from the code they do write. If your lens has not been measured, choose a similar one once
 (the app remembers it) or use the sliders.
+
+**Other brands of lenses will be added on request**: [ask for yours](https://github.com/FellerBuncher/RAW-Developer/issues) and
+mention the full name of the lens and your camera.
 
 ## Search by person, aircraft or anything else
 
