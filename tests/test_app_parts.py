@@ -195,6 +195,34 @@ def test_names_from_raw_sorter_database(shoot, tmp_path):
     assert raw_sorter_names() == {}
 
 
+def test_edits_follow_a_renamed_photo(shoot, tmp_path):
+    """RAW Sorter names photos after their date, and again when their stars change."""
+    folder, store = tmp_path / "sorter", Store(tmp_path)
+    folder.mkdir()
+    first, second, now, other = (shoot / n for n in ("IMG_2.dng", "date_00.dng", "date_01.dng", "IMG_1.dng"))
+    con = sqlite3.connect(folder / "store.db")
+    con.execute("CREATE TABLE placements (path TEXT, dest TEXT)")
+    con.execute("INSERT INTO placements VALUES (?, ?)", (str(first), str(now)))
+    con.commit()
+    first.rename(second)
+    store.save_edit(second, complete({"exposure": 0.7}), {"exposure"})
+    store.new_version(second, "Dark")
+    second.rename(now)
+    store.follow([now, other])                                              # an older RAW Sorter: no trail, no error
+    assert store.edit(now) is None
+    con.execute("CREATE TABLE trail (path TEXT, dest TEXT)")
+    con.execute("INSERT INTO trail VALUES (?, ?)", (str(first), str(second)))
+    con.commit()
+    con.close()
+    store.follow([now, other])
+    assert store.edit(now)[0]["exposure"] == 0.7 and store.versions(now) == (["Version 1", "Dark"], "Dark")
+    assert store.edit(other) is None
+    store.save_edit(now, complete({"exposure": -1}), {"exposure"})
+    store.follow([now])                                                     # what you did since stays
+    assert store.edit(now)[0]["exposure"] == -1
+    store.close()
+
+
 def test_sidecar_is_extended_not_replaced(shoot):
     photo = shoot / "IMG_1.dng"
     assert sidecar.read(photo) == sidecar.Info(3, ["Airshow & aviation", "Anna"], 1.3)

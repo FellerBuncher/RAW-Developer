@@ -356,6 +356,7 @@ class MainWindow(QMainWindow):
             self._show_buttons()
 
     def _mark_edited(self) -> None:
+        self.store.follow(self.photos)
         edited = self.store.edited()
         if not edited:
             return

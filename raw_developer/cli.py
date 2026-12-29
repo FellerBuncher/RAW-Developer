@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
 def _settings(path: Path, store: Store, args) -> dict:
     if args.preset:
         return complete(store.presets()[args.preset])
+    store.follow([path])
     saved = store.edit(path)
     if saved:
         return saved[0]

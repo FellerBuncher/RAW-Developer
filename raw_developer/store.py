@@ -9,6 +9,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import numpy as np
 
 from .learning import Example, Taste
 from .params import LENS, ONE_PHOTO, Settings, changed, complete
+from .tags import earlier_names
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS edits (photo TEXT PRIMARY KEY, path TEXT, settings TEXT, touched TEXT, updated REAL, exported REAL);
@@ -143,6 +145,18 @@ class Store:
     def edited(self) -> dict[str, bool]:
         """photo key -> has it been exported since the last change?"""
         return {k: bool(e and e >= u) for k, u, e in self._q("SELECT photo, updated, exported FROM edits")}
+
+    def follow(self, photos: Iterable[Path]) -> None:
+        """RAW Sorter can rename photos: give the edits and versions made under an earlier name to the new one."""
+        edited = self.edited()
+        for path, names in (earlier_names(photos) if edited else {}).items():
+            if not path.exists() or (key := photo_key(path)) in edited:
+                continue
+            size = key.rsplit("|", 1)[1]
+            if old := next((k for n in names if (k := f"{n}|{size}") in edited), None):
+                self._q("INSERT OR IGNORE INTO versions SELECT ?, name, settings, touched, made FROM versions WHERE photo = ?", key, old)
+                self._q("INSERT OR IGNORE INTO edits SELECT ?, ?, settings, touched, updated, exported FROM edits WHERE photo = ?",
+                        key, str(path), old)
 
     # ------------------------------------------------------------------ versions
     # The version you see is in `edits`; its row here has no settings. A photo without rows has one version.

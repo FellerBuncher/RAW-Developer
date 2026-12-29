@@ -60,6 +60,37 @@ def raw_sorter_names(db: Path | None = None) -> dict[str, tuple[Path, list[str]]
     return out
 
 
+def earlier_names(photos: Iterable[Path], db: Path | None = None) -> dict[Path, list[str]]:
+    """The other file names these photos had, for those RAW Sorter moved or renamed."""
+    db = db or raw_sorter_db()
+    if not db.exists():
+        return {}
+    came_from: dict[str, str] = {}
+    places: dict[str, list[str]] = {}
+    try:
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+        try:
+            for path, dest in con.execute("SELECT path, dest FROM placements"):
+                came_from[_norm(dest)] = path
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'trail'").fetchone():
+                for path, dest in con.execute("SELECT path, dest FROM trail ORDER BY rowid DESC"):
+                    places.setdefault(path, []).append(dest)
+        finally:
+            con.close()
+    except sqlite3.Error:                       # another version of RAW Sorter, or busy
+        return {}
+    out: dict[Path, list[str]] = {}
+    for photo in photos:
+        names, here, seen = [], _norm(photo), set()
+        while here not in seen and (path := came_from.get(here)):
+            seen.add(here)
+            names += [Path(p).name.lower() for p in (*places.get(path, ()), path)]
+            here = _norm(path)
+        if names := [n for n in dict.fromkeys(names) if n != photo.name.lower()]:
+            out[photo] = names
+    return out
+
+
 class TagIndex:
     def __init__(self, names: dict[str, tuple[Path, list[str]]] | None = None):
         self.names = raw_sorter_names() if names is None else names

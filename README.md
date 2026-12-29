@@ -1,8 +1,15 @@
 # RAW Developer
 
 Turns RAW photos into finished JPEGs (or 16-bit TIFFs). The AI suggests a value for **every slider**, you change what you like, and it
-**learns your taste** from what you keep. It is the next step after
-[RAW Sorter](https://github.com/FellerBuncher/RAW-Sorter), and works just as well on its own.
+**learns your taste** from what you keep.
+
+> ### Use both tools together
+> 1. [**RAW Sorter**](https://github.com/FellerBuncher/RAW-Sorter) recognises and rates your photos and sorts them into folders.
+> 2. **RAW Developer** (this one) turns the best ones into finished JPEGs or TIFFs.
+>
+> They are made to be used in conjunction: *Develop* in RAW Sorter opens your photos here, and the stars, names and exposure
+> corrections you gave there come along. RAW Developer also works on its own.
+> Get the other one here: **<https://github.com/FellerBuncher/RAW-Sorter>**
 
 Your photos stay on your PC: no cloud, no account. The only connections are the update check with GitHub, which you can
 turn off, and one download if you choose to use AI noise reduction.
@@ -55,7 +62,7 @@ RAW Sorter uses the same keys for the same things.
 | `Z` | 100% / whole photo |
 | `O` / `P` | overexposure / focus points |
 | `Ctrl+Z` | undo |
-| `Ctrl+O` / `Ctrl+,` | open a folder / settings |
+| `Ctrl+O` / `Ctrl+,` | open a folder / preferences |
 
 | Key | Only here |
 |---|---|
@@ -72,12 +79,12 @@ RAW Sorter uses the same keys for the same things.
 
 When you export a photo or go to the next one, the app compares what you kept with what the AI had suggested, and remembers the
 difference together with a fingerprint of the picture. The next suggestion leans towards your choices on *similar*
-photos: what you like for jets does not change your portraits. In *Settings* you choose how strongly it suggests, which
+photos: what you like for jets does not change your portraits. In the preferences (⚙) you choose how strongly it suggests, which
 sliders it may touch, and you can make it forget everything.
 
 ## Several photos at once
 
-Select photos in the strip and open **Photos** (or right-click the strip):
+Select photos in the strip or in the folder browser and open **Photos** (or right-click the strip):
 
 - **Match a series**: edit one photo and the others get the same look. Not a copy of the sliders: exposure and white balance are worked
   out for every photo, so the brightness and colour come out the same.
@@ -111,8 +118,7 @@ the preview.
 - **Vapour**: brings out condensation over the wings and at the wingtips. The AI looks for the aircraft and works only
   around it. It strengthens what is there and does not invent any.
 - **Masks**: subject and sky (found by the AI), brush, circle, gradient, **brightness and colour** (click the photo to pick), each
-  with its own set of sliders. Invert the subject
-  and add lens blur for a soft background.
+  with its own set of sliders. Invert the subject and add lens blur for a soft background.
 - **Heal** (`H`): click a dust spot; drag its source if you know a better one.
 
 ## Cameras and lens corrections
@@ -137,8 +143,8 @@ RAW Sorter's *Develop* button opens the photos you selected there, or the whole 
 JPEG or 16-bit TIFF with size, sharpening, sRGB / Display P3 / Adobe RGB, file name pattern and folder. EXIF, stars and
 keywords go along. The arrow on the Export button exports at once with a **preset**: Full size, Instagram, Print, Web, or your own.
 **Twice as large with AI** helps hard crops. It makes up fine detail, so check small text.
- RAW files are **never changed**; edits live in the app's own database, and optionally in XMP files
-next to the photos.
+
+RAW files are **never changed**; edits live in the app's own database, and optionally in XMP files next to the photos.
 
 ## Command line
 
