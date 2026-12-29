@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QAbstractItemView, QListView, QStyle, QStyledItemD
 
 from ..loader import load_preview
 from .jobs import Jobs, to_qimage
-from .theme import MUTED, OK, REJECT, Colours
+from .theme import MUTED, OK, REJECT, TEXT, Colours
 
 CELL = QSize(132, 104)
 THUMB_EDGE = 240
@@ -85,9 +85,15 @@ class PhotoModel(QAbstractListModel):
             self.dataChanged.emit(index, index)
 
 
-class _Tile(QStyledItemDelegate):
+class Tile(QStyledItemDelegate):
+    """A thumbnail with its stars; in the folder browser larger and with the file name."""
+
+    def __init__(self, parent, size: QSize = CELL, named: bool = False):
+        super().__init__(parent)
+        self.size, self.named = size, named
+
     def sizeHint(self, _option, _index) -> QSize:
-        return CELL
+        return self.size
 
     def paint(self, q: QPainter, option, index) -> None:
         model: PhotoModel = index.model()
@@ -101,7 +107,7 @@ class _Tile(QStyledItemDelegate):
         q.setBrush(QColor(Colours.hover if chosen else Colours.panel))
         q.drawRoundedRect(cell, 5, 5)
         image = index.data(Qt.ItemDataRole.DecorationRole)
-        area = cell.adjusted(5, 5, -5, -19)
+        area = cell.adjusted(5, 5, -5, -36 if self.named else -19)
         if image is not None and not image.isNull():
             size = image.size().scaled(area.size(), Qt.AspectRatioMode.KeepAspectRatio)
             place = QRect(0, 0, size.width(), size.height())
@@ -109,6 +115,10 @@ class _Tile(QStyledItemDelegate):
             q.drawImage(place, image)
         stars = model.ratings.get(path)
         foot = QRect(cell.left() + 7, cell.bottom() - 18, cell.width() - 14, 16)
+        if self.named:
+            q.setPen(QColor(TEXT))
+            name = q.fontMetrics().elidedText(path.name, Qt.TextElideMode.ElideMiddle, foot.width())
+            q.drawText(foot.translated(0, -17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
         q.setPen(QColor(REJECT if stars == -1 else Colours.accent))
         q.drawText(foot, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "✕" if stars == -1 else "★" * (stars or 0))
         state = model.state.get(path)
@@ -125,7 +135,7 @@ class Filmstrip(QListView):
     def __init__(self, model: PhotoModel):
         super().__init__(objectName="Filmstrip")
         self.setModel(model)
-        self.setItemDelegate(_Tile(self))
+        self.setItemDelegate(Tile(self))
         self.setFlow(QListView.Flow.LeftToRight)
         self.setWrapping(False)
         self.setUniformItemSizes(True)

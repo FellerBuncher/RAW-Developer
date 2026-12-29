@@ -77,6 +77,8 @@ class Preferences:
     subfolders: bool = True
     images_too: bool = False
     last_folder: str = ""
+    browsing: bool = False                 # the folder browser is open
+    thumb_width: int = 180
     auto_update: bool = True
     export: ExportOptions = field(default_factory=ExportOptions)
     export_presets: dict[str, dict] = field(default_factory=lambda: dict(EXPORT_PRESETS))

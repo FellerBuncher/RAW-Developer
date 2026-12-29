@@ -2,6 +2,7 @@
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -653,3 +654,48 @@ def test_start_screen(qt):
     assert asked
     canvas.clear("Loading…")
     assert not canvas.welcome.isVisibleTo(canvas)
+
+
+def test_folder_browser(window, shoot):
+    inner = shoot / "Best"
+    inner.mkdir()
+    write_dng(inner / "TOP.dng", picture((320, 214), 0.7, 5))
+    (shoot / ".hidden").mkdir()
+    window.top.browsing.click()
+    browser = window.browser
+    assert window.view.currentWidget() is browser and window.strip.isHidden() and window.prefs.browsing
+    browser.show_folder(shoot)
+    browser.show_folder(shoot)                                                 # twice: still one tile for each folder
+    until(lambda: browser.folders.count() == 1 and "1 photo" in browser.folders.item(0).text())
+    browser.grid.selectAll()                                                   # the selection is that of the strip
+    assert len(window.strip.selected()) == 3 and window.side.ai.text().endswith("3 photos")
+    browser.folders.itemClicked.emit(browser.folders.item(0))
+    until(lambda: names(window) == ["TOP"])
+    assert Path(browser.files.filePath(browser.tree.currentIndex())) == inner
+    browser.up.click()
+    until(lambda: len(names(window)) == 4)                                     # those in the folder inside it too
+    row = window.model.index(names(window).index("IMG_2"))
+    browser.grid.setCurrentIndex(row)
+    browser.grid.activated.emit(row)                         # double-click: develop it
+    assert window.view.currentWidget() is window.canvas and not window.strip.isHidden() and not window.prefs.browsing
+    until(lambda: window.session.photo)
+    assert window.session.path.stem == "IMG_2"
+
+
+def test_photos_or_folder_from_raw_sorter(window, shoot, tmp_path):
+    chosen = tmp_path / "develop.txt"
+    chosen.write_text(f"{shoot / 'IMG_2.dng'}\n{shoot / 'IMG_0.dng'}\n{shoot / 'gone.dng'}", "utf-8")
+    window.top.browsing.setChecked(True)
+    gui._open(window, gui._arguments([str(shoot), "--select", str(shoot / "IMG_0.dng"), "--only", str(chosen), "--from-the-future"]))
+    until(lambda: names(window) == ["IMG_2", "IMG_0"])
+    assert window.session.path.stem == "IMG_0" and not window.top.browsing.isChecked()
+    gui._open(window, gui._arguments([str(shoot), "--select", str(shoot / "IMG_1.dng"), "--browse"]))
+    until(lambda: len(names(window)) == 3)
+    assert window.session.path.stem == "IMG_1" and window.top.browsing.isChecked()
+    gui._open(window, gui._arguments([str(shoot), "--only", str(tmp_path / "missing.txt")]))
+    until(lambda: len(names(window)) == 3 and window.session.photo)
+
+
+def test_looking_for_photos_can_be_stopped(shoot):
+    from raw_developer.loader import find_photos
+    assert len(find_photos(shoot)) == 3 and find_photos(shoot, wanted=lambda: False) == []

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -40,6 +41,7 @@ from ..store import ExportOptions, Store, photo_key
 from ..suggest import Advice, Advisor, better_sky
 from ..tags import TagIndex
 from . import theme
+from .browser import Browser
 from .canvas import WELCOME, WHOLE, Canvas, keep_ratio
 from .dialogs import ExportDialog, PreferencesDialog
 from .filmstrip import Filmstrip, PhotoModel
@@ -62,7 +64,7 @@ class MainWindow(QMainWindow):
         self.resize(1500, 920)
         self.store = store or Store()
         self.prefs = self.store.load_preferences()
-        self.jobs, self.thumb_jobs, self.export_jobs = Jobs(self, 2), Jobs(self, 2), Jobs(self, 1)
+        self.jobs, self.thumb_jobs, self.export_jobs, self.folder_jobs = Jobs(self, 2), Jobs(self, 2), Jobs(self, 1), Jobs(self, 1)
         self.renderer = Renderer(self)
         self.renderer.rendered.connect(self._rendered)
         self.folder: Path | None = None
@@ -82,6 +84,7 @@ class MainWindow(QMainWindow):
         self._build()
         self.tools = Tools(self)
         self._shortcuts()
+        self.top.browsing.setChecked(self.prefs.browsing)
         self.updates = Updates(self.jobs, self.prefs.auto_update, self)
         self.updates.available.connect(self._offer_update)
         self.updates.message.connect(self.say)
@@ -96,6 +99,10 @@ class MainWindow(QMainWindow):
         self.canvas.clear(WELCOME)
         self.model = PhotoModel(self.thumb_jobs, self)
         self.strip = Filmstrip(self.model)
+        self.browser = Browser(self.strip, self.folder_jobs, self.prefs.thumb_width)
+        self.view = QStackedWidget()
+        self.view.addWidget(self.canvas)
+        self.view.addWidget(self.browser)
         self.side = SidePanel(self.prefs)
         self.info = QLabel("", objectName="Muted")
         self.info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)     # long names must not widen the window
@@ -113,7 +120,7 @@ class MainWindow(QMainWindow):
             row.addWidget(w)
         left = QVBoxLayout()
         left.setSpacing(0)
-        left.addWidget(self.canvas, 1)
+        left.addWidget(self.view, 1)
         left.addWidget(bar)
         left.addWidget(self.strip)
         middle = QHBoxLayout()
@@ -129,6 +136,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(centre)
 
         self.top.open_folder.connect(self.choose_folder)
+        self.top.browse.connect(self._browse)
+        self.browser.folder_wanted.connect(self.open_path)
+        self.browser.develop.connect(lambda: self.top.browsing.setChecked(False))
+        self.browser.menu_wanted.connect(self._strip_menu)
+        self.browser.resized.connect(lambda width: setattr(self.prefs, "thumb_width", width))
         self.top.scope_changed.connect(self._rescan)
         self.top.searched.connect(self.apply_search)
         self.top.compare.connect(self._compare)
@@ -218,6 +230,7 @@ class MainWindow(QMainWindow):
         for keys, action in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo),
                              ("Ctrl+C", self.copy_settings), ("Ctrl+V", self.paste_settings), ("A", lambda: self.ask_ai(None)),
                              ("\\", self.top.before.click), ("Y", self.top.split.click), ("S", self.top.proof.click),
+                             ("G", self.top.browsing.click),
                              ("Z", self.canvas.toggle_zoom),
                              ("R", lambda: self.side.crop.crop.click()),
                              ("O", lambda: self.side.clipping.click()), ("P", lambda: self.side.focus.click()),
@@ -247,7 +260,20 @@ class MainWindow(QMainWindow):
         if folder:
             self.open_path(Path(folder))
 
-    def open_path(self, path: Path, select: Path | None = None) -> None:
+    def _browse(self, on: bool) -> None:
+        """Between the folder browser and the photo you develop."""
+        self.view.setCurrentWidget(self.browser if on else self.canvas)
+        self.strip.setHidden(on)
+        self.prefs.browsing = on
+        self.store.save_preferences(self.prefs)
+        if on:
+            self.browser.show_current()
+        elif self.session:
+            self.strip.go(self.session.path)
+            self.canvas.setFocus()
+
+    def open_path(self, path: Path, select: Path | None = None, only: list[Path] | None = None) -> None:
+        """Open a folder; with ``only`` just those photos."""
         if path.is_file():
             path, select = path.parent, path
         if not path.is_dir():
@@ -255,12 +281,14 @@ class MainWindow(QMainWindow):
         self.folder = path
         self.prefs.last_folder = str(path)
         self.store.save_preferences(self.prefs)
-        self.setWindowTitle(f"{path.name or path} - RAW Developer")
-        if select and select.suffix.lower() in IMAGE_EXTENSIONS:
+        self.setWindowTitle(f"{f'{len(only)} from ' if only else ''}{path.name or path} - RAW Developer")
+        self.browser.show_folder(path)
+        if not only and select and select.suffix.lower() in IMAGE_EXTENSIONS:
             self.top.images.setChecked(True)                                   # otherwise it would not be in the list
         self._scan += 1
         scan, wanted = self._scan, select
-        deep, images = self.top.subfolders.isChecked(), self.top.images.isChecked()
+        deep = self.top.subfolders.isChecked() and path.parent != path         # not a whole disk
+        images = self.top.images.isChecked()
         self.say("Looking for photos…", 60)
 
         def read_tags(photos: list[Path]) -> TagIndex:
@@ -273,6 +301,7 @@ class MainWindow(QMainWindow):
                 return
             self.photos, self.tags = photos, TagIndex({})
             self._mark_edited()
+            self.browser.grid.message = "No photo matches your search" if photos else "No photos in this folder"
             self.say(f"{len(photos)} photos" if photos else "No photos in this folder", 5)
             self.apply_search(wanted)
             self.jobs.run(lambda: read_tags(photos), tagged)
@@ -285,7 +314,10 @@ class MainWindow(QMainWindow):
             if self.top.query() != ("", 0):
                 self.apply_search(self.session.path if self.session else wanted)
 
-        self.jobs.run(lambda: find_photos(path, deep, images), found, self.say, priority=5)
+        def look() -> list[Path]:
+            return [p for p in only if p.is_file()] if only else find_photos(path, deep, images, lambda: scan == self._scan)
+
+        self.jobs.run(look, found, self.say, priority=5)
 
     def _show_tags(self) -> None:
         self.model.ratings = {p: t.rating for p, t in self.tags.photos.items()}
@@ -984,9 +1016,11 @@ class MainWindow(QMainWindow):
             self._relaunch = False
             return event.ignore()
         self._leave()
+        self._scan += 1                                       # stop looking for photos
+        self.store.save_preferences(self.prefs)
         self.renderer.stop()
         self.session = None                                   # stops the AI noise reduction
-        for jobs in (self.export_jobs, self.thumb_jobs, self.tools.heavy):
+        for jobs in (self.export_jobs, self.thumb_jobs, self.folder_jobs, self.tools.heavy):
             jobs.stop()
         self.jobs.pool.waitForDone(8000)                      # learning from the last photo
         self.updates.install(self._relaunch)
@@ -1053,20 +1087,39 @@ class SingleInstance(QObject):
         collect()
 
 
-def _arguments(args: list[str]) -> tuple[Path | None, Path | None]:
+def _arguments(args: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="RAWDeveloper")
     parser.add_argument("path", nargs="?", type=Path)
     parser.add_argument("--select", type=Path, help="the photo to open")
-    known, _ = parser.parse_known_args(args)
-    return known.path, known.select
+    parser.add_argument("--only", type=Path, help="a text file with the photos to show, one on each line")
+    parser.add_argument("--browse", action="store_true", help="show the thumbnails of the folder")
+    known, _ = parser.parse_known_args(args)                 # RAW Sorter may be newer and know more options
+    return known
+
+
+def _open(window: MainWindow, args: argparse.Namespace) -> None:
+    try:
+        only = [Path(line) for line in args.only.read_text("utf-8").splitlines() if line] if args.only else None
+    except (OSError, ValueError):                            # then the whole folder
+        only = None
+    if only or args.browse:
+        window.top.browsing.setChecked(not only)
+    window.open_path(args.path, args.select, only)
 
 
 def run(args: list[str]) -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName("RAW Developer")
-    path, select = _arguments(args)
+    wanted = _arguments(args)
+    for name in ("path", "select", "only"):                # the window that is already open may be in another folder
+        if getattr(wanted, name):
+            setattr(wanted, name, getattr(wanted, name).resolve())
+    pass_on = [str(wanted.path)] if wanted.path else []
+    for name in ("select", "only"):
+        if wanted.path and getattr(wanted, name):
+            pass_on += [f"--{name}", str(getattr(wanted, name))]
     instance = SingleInstance(app)
-    if instance.hand_over([str(path.resolve())] + (["--select", str(select.resolve())] if select else []) if path else []):
+    if instance.hand_over(pass_on + ["--browse"] * wanted.browse):
         return 0
     instance.listen()
     store = Store()
@@ -1076,16 +1129,15 @@ def run(args: list[str]) -> int:
     window = MainWindow(store)
 
     def open_from_outside(args: list[str]) -> None:
-        folder, photo = _arguments(args)
-        if folder:
-            window.open_path(folder, photo)
+        if (asked := _arguments(args)).path:
+            _open(window, asked)
         window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
         window.raise_()
         window.activateWindow()
 
     instance.received.connect(open_from_outside)
     window.show()
-    start = path or (Path(prefs.last_folder) if prefs.last_folder else None)
-    if start and start.exists():
-        window.open_path(start, select)
+    wanted.path = wanted.path or (Path(prefs.last_folder) if prefs.last_folder else None)
+    if wanted.path and wanted.path.exists():
+        _open(window, wanted)
     return app.exec()

@@ -66,6 +66,13 @@ QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ border: none; widt
 QComboBox::drop-down {{ border: none; width: 16px; }}
 QAbstractItemView {{ background: {c.card}; border: 1px solid {c.border}; outline: none; selection-background-color: {c.hover};
     selection-color: {TEXT}; }}
+QListView#Grid {{ background: {c.window}; border: none; padding: 4px 8px; }}
+QListView#Grid::item {{ border-radius: 5px; }}
+QListView#Grid::item:hover {{ background: {c.card}; }}
+QTreeView#Folders {{ background: {c.panel}; border: none; border-right: 1px solid {c.border}; padding: 6px 0; }}
+QTreeView#Folders::item {{ padding: 3px 0; }}
+QTreeView#Folders::item:selected {{ background: {c.hover}; color: {c.accent}; }}
+QSplitter::handle {{ background: {c.border}; }}
 QListView#Filmstrip {{ background: {c.window}; border: none; border-top: 1px solid {c.border}; }}
 QHeaderView::section {{ background: {c.panel}; border: none; border-bottom: 1px solid {c.border}; padding: 5px; color: {MUTED}; }}
 QTabWidget::pane {{ border: 1px solid {c.border}; border-radius: 6px; }}

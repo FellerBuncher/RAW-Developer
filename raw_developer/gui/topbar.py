@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QCompleter, QHBoxLayout, QLa
 
 class TopBar(QWidget):
     open_folder = Signal()
+    browse = Signal(bool)                        # show the folders and thumbnails
     scope_changed = Signal()                     # sub-folders or JPEGs ticked
     searched = Signal()
     compare = Signal(str)                        # after, before, split
@@ -32,6 +33,9 @@ class TopBar(QWidget):
         folder.setMenu(menu)
         self.subfolders = self._option(menu, "Include sub-folders", subfolders)
         self.images = self._option(menu, "Show JPEG, TIFF and PNG too", images_too)
+
+        self.browsing = self._toggle("Browse", "Folders and thumbnails (G)")
+        self.browsing.toggled.connect(self.browse)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search people, aircraft, kinds, names…")
@@ -82,6 +86,7 @@ class TopBar(QWidget):
         box.setContentsMargins(12, 8, 12, 8)
         box.setSpacing(8)
         box.addWidget(folder)
+        box.addWidget(self.browsing)
         box.addSpacing(6)
         box.addWidget(self.search, 1)
         for w in (self.stars, self.everywhere, self.count):

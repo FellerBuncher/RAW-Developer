@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -67,10 +68,16 @@ class Photo:
         return healed
 
 
-def find_photos(folder: Path, recursive: bool = False, include_images: bool = False) -> list[Path]:
+def find_photos(folder: Path, recursive: bool = False, include_images: bool = False,
+                wanted: Callable[[], bool] = lambda: True) -> list[Path]:
+    """The photos in a folder. It gives up as soon as they are no longer ``wanted``: a whole disk takes long."""
     exts = RAW_EXTENSIONS | (IMAGE_EXTENSIONS if include_images else set())
-    files = [p for p in (folder.rglob("*") if recursive else folder.glob("*"))
-             if p.suffix.lower() in exts and p.is_file()]
+    files = []
+    for p in folder.rglob("*") if recursive else folder.glob("*"):
+        if not wanted():
+            return []
+        if p.suffix.lower() in exts and p.is_file():
+            files.append(p)
     raws = {(p.parent, p.stem.lower()) for p in files if p.suffix.lower() in RAW_EXTENSIONS}
     return sorted(p for p in files if p.suffix.lower() in RAW_EXTENSIONS or (p.parent, p.stem.lower()) not in raws)
 

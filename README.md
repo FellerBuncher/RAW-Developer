@@ -20,6 +20,12 @@ Windows may warn about an unknown publisher, because the installer is not code-s
 **It updates itself.** The app looks for a newer release on GitHub, downloads it in the background, checks its SHA-256
 and installs it when you restart or close the app. Your edits, presets and learned taste stay.
 
+## Browsing folders
+
+**Browse** (`G`) shows the folders of your PC with thumbnails: a tree on the left, tiles of the folders inside the one you are in, and
+the photos with their name and stars. Search, stars and everything under *Photos* work there too, also on several photos at once.
+Double-click a photo (or press `Enter`) to develop it; `G` brings you back.
+
 ## Developing
 
 - **Suggest all** sets every slider for this photo, or for all photos you selected. The **AI button next to a slider**
@@ -57,6 +63,7 @@ RAW Sorter uses the same keys for the same things.
 | `\` / `Y` | before / before and after |
 | `R` / `H` / `E` | crop / heal / remove (erase) |
 | `S` | print preview |
+| `G` | folders and thumbnails / the photo |
 | `Ctrl+C` / `Ctrl+V` | copy / paste the settings |
 | `Ctrl+Y` | redo |
 | `Ctrl+F` / `Ctrl+E` | search / export |
@@ -123,7 +130,7 @@ The names RAW Sorter gave (people, aircraft types, birds, kind of scene) are sea
 pick one from the list, and choose a minimum number of stars. Words are combined, so `anna concert` finds Anna at
 concerts. *Everywhere* also searches the folders you do not have open. The app reads the XMP files and RAW Sorter's own list; it changes neither.
 
-RAW Sorter's *Develop* button opens the folder you are looking at, with the same photo selected.
+RAW Sorter's *Develop* button opens the photos you selected there, or the whole folder.
 
 ## Export
 
