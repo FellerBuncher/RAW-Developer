@@ -9,7 +9,7 @@ from PIL import Image
 from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer
 from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox, QPushButton
 
 from raw_developer import lens, looks, restore, sidecar, updater, vision
 from raw_developer.gui import app as gui
@@ -590,8 +590,10 @@ def test_ai_noise_reduction(window, monkeypatch):
     until(lambda: window.canvas.whole.get("before") and window.canvas.whole.get("after"))
     grey = lambda side: image.pixelColor(20, 20).lightness() if (image := window.canvas.whole[side]) else 0
     until(lambda: grey("before") > grey("after") + 10)                                     # before is without it
+    until(lambda: window.tools._quieting is None)
     monkeypatch.setattr(restore, "prepare", lambda photo, progress: 1 / 0)
-    window.session.photo.quiet = None
+    for photo in filter(None, (window.session.photo, window.session.full)):                # the small and the full-size one
+        photo.quiet = None
     window.refresh()
     until(lambda: window.session.settings["noise_ai"] == 0)
 
@@ -639,3 +641,15 @@ def test_perspective_moves_the_masks_along(window):
     at = view.map(QPointF(0.3, 0.7))
     assert abs(at.x() - r.x() - m[0] / m[2] * r.width()) < 0.5 and abs(at.y() - r.y() - m[1] / m[2] * r.height()) < 0.5
     window.canvas.grab()
+
+
+def test_start_screen(qt):
+    from raw_developer.gui.canvas import WELCOME, Canvas
+    canvas, asked = Canvas(), []
+    canvas.welcome.open_folder.connect(lambda: asked.append(1))
+    canvas.clear(WELCOME)
+    assert canvas.welcome.isVisibleTo(canvas)
+    canvas.welcome.findChild(QPushButton).click()
+    assert asked
+    canvas.clear("Loading…")
+    assert not canvas.welcome.isVisibleTo(canvas)

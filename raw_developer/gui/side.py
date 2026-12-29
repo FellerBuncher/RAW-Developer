@@ -123,6 +123,7 @@ class SidePanel(QWidget):
 
     def __init__(self, prefs: Preferences):
         super().__init__(objectName="SidePanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)       # otherwise the style sheet's colour is not painted
         self.setFixedWidth(338)
         self.histogram = Histogram()
         self.clipping, self.focus = QCheckBox("Overexposure"), QCheckBox("Focus points")

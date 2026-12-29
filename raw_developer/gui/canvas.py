@@ -4,13 +4,42 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF, QTransform
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .jobs import Rect, Rendered, clipped
-from .theme import MUTED, Colours
+from .theme import MUTED, Colours, app_pixmap
 
 MAX_ZOOM = 4.0
 WHOLE: Rect = (0.0, 0.0, 1.0, 1.0)
+
+
+WELCOME = "Open a folder with RAW photos, or drop one here"
+
+
+class Welcome(QWidget):
+    """What you see before the first folder is open."""
+
+    open_folder = Signal()
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        icon = QLabel()
+        icon.setPixmap(app_pixmap(96))
+        text = QLabel("Open or drop a folder of RAW files (Canon, Nikon, Sony, Fujifilm, Olympus, Panasonic, Pentax, Leica, DNG…).\n"
+                      "Press “Suggest all” and the AI sets the sliders. Change what you like: it learns your taste.\n"
+                      "Your RAW files are never changed.", objectName="Muted")
+        text.setWordWrap(True)
+        button = QPushButton("Open folder…", objectName="Primary")
+        button.setFixedWidth(200)
+        button.clicked.connect(lambda: self.open_folder.emit())
+        box = QVBoxLayout(self)
+        box.addStretch(1)
+        for w in (icon, QLabel("Develop your photos", objectName="Welcome"), text):
+            w.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            box.addWidget(w)
+        box.addSpacing(12)
+        box.addWidget(button, alignment=Qt.AlignmentFlag.AlignCenter)
+        box.addStretch(2)
 
 
 class Canvas(QWidget):
@@ -33,10 +62,15 @@ class Canvas(QWidget):
         self.placement = np.eye(3)               # fractions of the untouched photo -> of what is shown
         self._settle = QTimer(self, singleShot=True, interval=90)
         self._settle.timeout.connect(self.view_changed)
+        self.welcome = Welcome(self)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(24, 0, 24, 0)
+        box.addWidget(self.welcome)
         self.clear()
 
     def clear(self, message: str = "") -> None:
         self.message = message
+        self.welcome.setVisible(message == WELCOME)
         self.full = (0, 0)                       # size of the finished photo in pixels
         self.zoom: float | None = None           # screen pixels per photo pixel; None = fit the window
         self.centre = QPointF(0.5, 0.5)
@@ -151,7 +185,8 @@ class Canvas(QWidget):
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.whole.get("after") and not self.whole.get("before"):
             q.setPen(QColor(MUTED))
-            q.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.message)
+            if self.message != WELCOME:
+                q.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.message)
             return
         r = self.picture_rect()
         if self.compare == "split" and self.crop is None:

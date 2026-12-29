@@ -23,6 +23,7 @@ class TopBar(QWidget):
 
     def __init__(self, subfolders: bool, images_too: bool):
         super().__init__(objectName="TopBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)       # otherwise the style sheet's colour is not painted
         folder = QToolButton(text="Open folder…")
         folder.setToolTip("Open a folder with photos (Ctrl+O)")
         folder.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)

@@ -40,7 +40,7 @@ from ..store import ExportOptions, Store, photo_key
 from ..suggest import Advice, Advisor, better_sky
 from ..tags import TagIndex
 from . import theme
-from .canvas import WHOLE, Canvas, keep_ratio
+from .canvas import WELCOME, WHOLE, Canvas, keep_ratio
 from .dialogs import ExportDialog, PreferencesDialog
 from .filmstrip import Filmstrip, PhotoModel
 from .jobs import Jobs, Rendered, Renderer, RenderRequest, to_qimage
@@ -51,7 +51,6 @@ from .tools import Tools, as_shot
 from .topbar import TopBar
 from .updates import Updates
 
-WELCOME = "Open a folder with RAW photos, or drop one here"
 KEEP_PHOTOS = 4
 ART = {"art", *(p.key for p in in_panel("art"))}
 
@@ -144,6 +143,7 @@ class MainWindow(QMainWindow):
         self.top.preferences.connect(self.edit_preferences)
         self.canvas.view_changed.connect(self.refresh)
         self.canvas.crop_changed.connect(lambda crop, done: self.change({"crop": self._tidy(crop)}, done))
+        self.canvas.welcome.open_folder.connect(self.choose_folder)
         self.canvas.dropped.connect(lambda p: self.open_path(Path(p)))
         self.strip.opened.connect(self.open_photo)
         self.strip.menu_wanted.connect(self._strip_menu)
