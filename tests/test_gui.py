@@ -1,6 +1,8 @@
 """The window, driven the way a person would, with real (synthetic) RAW files."""
+import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox, QPushButton
 
-from raw_developer import lens, looks, restore, sidecar, updater, vision
+from raw_developer import lens, looks, restore, safe, sidecar, updater, vision
 from raw_developer.gui import app as gui
 from raw_developer.gui import theme
 from raw_developer.gui.auto import AutoDialog
@@ -730,7 +732,18 @@ def test_automatic_export_review_and_learn(window, shoot, tmp_path, monkeypatch)
     assert len(window.store.taste()) == 0
 
     thrown = []
-    monkeypatch.setattr(gui.QFile, "moveToTrash", lambda p: (thrown.append(Path(p).name), Path(p).unlink()) and True)
+
+    def trash(name):
+        try:
+            Path(name).unlink()
+        except PermissionError:                             # still being read, like Windows says it
+            return False
+        thrown.append(Path(name).name)
+        return True
+
+    monkeypatch.setattr(gui.QFile, "moveToTrash", trash)
+    reading = (out / "IMG_1.jpg").open("rb")
+    threading.Timer(0.4, reading.close).start()
     monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("no need to ask for an exported photo"))
     window.strip.go(out / "IMG_1.jpg")
     window.delete_selected()
@@ -768,3 +781,25 @@ def test_stop_an_export(window, tmp_path):
     window.export_photos(list(window.photos), ExportOptions(folder=str(tmp_path / "again")))
     until(lambda: not window._exporting)
     assert len(list((tmp_path / "again").glob("*.jpg"))) == 3
+
+
+def test_photos_that_disappear(window, tmp_path, monkeypatch):
+    """Thrown away in Explorer, or a card pulled out, while the app is open."""
+    window.change({"contrast": 30})
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[2]))
+    safe.patiently(os.unlink, window.session.path)
+    window.strip.step(1)
+    until(lambda: window.session.path.name == "IMG_1.dng" and window.session.photo)
+    for photo in list(window.photos):
+        if photo.exists():
+            safe.patiently(os.unlink, photo)
+    window.strip.step(1)
+    window.ask_ai(None)
+    window.top.browsing.click()
+    window.export_photos(list(window.photos), ExportOptions(folder=str(tmp_path / "jpg")))
+    until(lambda: not window._exporting)
+    assert warned[-1].count("the file is no longer there") == 3
+    window._rescan()
+    until(lambda: not window.photos)
+    window.top.browsing.click()

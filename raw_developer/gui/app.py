@@ -5,6 +5,7 @@ import argparse
 import getpass
 import json
 import sys
+import time
 from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
@@ -32,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import automatic, local, looks, metadata, paper, pipeline, sidecar, vision
+from .. import automatic, local, looks, metadata, paper, pipeline, safe, sidecar, vision
 from ..automatic import ART, small_render, starting_point, useful
 from ..export import export
 from ..loader import IMAGE_EXTENSIONS, RAW_EXTENSIONS, Photo, find_photos, load_photo, load_preview
@@ -58,6 +59,8 @@ KEEP_PHOTOS = 4
 
 
 class MainWindow(QMainWindow):
+    trouble = Signal(str)                                    # something unexpected, from any thread
+
     def __init__(self, store: Store | None = None):
         super().__init__()
         self.setWindowTitle("RAW Developer")
@@ -717,7 +720,7 @@ class MainWindow(QMainWindow):
             self._exporting -= 1
             self.progress.setValue(self.progress.value() + 1)
             if error:
-                failures.append(f"{path.name}: {error}")
+                failures.append(f"{path.name}: {error if path.exists() else 'the file is no longer there'}")
             elif result is skipped:
                 left_out.append(path)
             else:
@@ -908,7 +911,7 @@ class MainWindow(QMainWindow):
     def _export_presets(self) -> None:
         target, _ = QFileDialog.getSaveFileName(self, "Export presets", "RAW Developer presets.json", "Presets (*.json)")
         if target:
-            Path(target).write_text(json.dumps(self.store.presets(), indent=1), "utf-8")
+            safe.write_text(Path(target), json.dumps(self.store.presets(), indent=1))
 
     def _import_presets(self) -> None:
         source, _ = QFileDialog.getOpenFileName(self, "Import presets", "", "Presets (*.json)")
@@ -1074,14 +1077,23 @@ class MainWindow(QMainWindow):
         if self.session and self.session.path in paths:
             self._leave()
             self.session = None
-        gone = set()
+        gone, until = set(), time.monotonic() + 3
+
+        def trash(path: Path) -> bool:
+            """Windows refuses while a photo is still being read, for its thumbnail for instance: try a little longer."""
+            while not QFile.moveToTrash(str(path)):
+                if time.monotonic() > until or not path.exists():
+                    return False
+                time.sleep(0.05)
+            return True
+
         for path in paths:
             extra = sidecar.find(path) if path.suffix.lower() in RAW_EXTENSIONS else None
-            if QFile.moveToTrash(str(path)):
+            if trash(path):
                 gone.add(path)
                 self.loaded.pop(path, None)
                 if extra:
-                    QFile.moveToTrash(str(extra))
+                    trash(extra)
         self.photos = [p for p in self.photos if p not in gone]
         rest = [p for p in self.model.photos if p not in gone]
         following = rest[min(rows[0], len(rest) - 1)] if rest else None
@@ -1241,6 +1253,8 @@ def run(args: list[str]) -> int:
         window.activateWindow()
 
     instance.received.connect(open_from_outside)
+    window.trouble.connect(lambda text: window.say(text, 30))
+    safe.watch(store.folder, window.trouble.emit)
     window.show()
     wanted.path = wanted.path or (Path(prefs.last_folder) if prefs.last_folder else None)
     if wanted.path and wanted.path.exists():

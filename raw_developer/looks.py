@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import lzma
 import re
-import shutil
 from functools import lru_cache
 from pathlib import Path
 
@@ -12,7 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import colour, pipeline
+from . import colour, pipeline, safe
 from .params import Settings, complete
 
 GRID = 33
@@ -87,7 +86,7 @@ def made_for(name: str) -> str:
 
 
 def set_made_for(name: str, log: str) -> None:
-    (lut_dir() / "made-for.json").write_text(json.dumps(_made_for() | {name: log}, indent=1), "utf-8")
+    safe.write_text(lut_dir() / "made-for.json", json.dumps(_made_for() | {name: log}, indent=1))
     table.cache_clear()
 
 
@@ -112,7 +111,7 @@ def add_lut(source: Path) -> str:
     while target.exists() and target.read_bytes() != source.read_bytes():
         target, n = target.with_name(f"{source.stem} {n}{source.suffix}"), n + 1
     if not target.exists():
-        shutil.copyfile(source, target)
+        safe.copy(source, target)
         set_made_for(target.name, _guess(source))
     return target.name
 

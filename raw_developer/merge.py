@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import colour, metadata, tiff
+from . import colour, metadata, safe, tiff
 from .loader import Photo, load_photo
 from .local import step as _step
 from .params import complete
@@ -40,7 +40,7 @@ def write_dng(path: Path, pixels: np.ndarray, base_ev: float, kelvin: float, sou
         50714: tiff.short(0, 0, 0), 50717: tiff.short(65535, 65535, 65535), 50728: ones, 50778: tiff.short(21),
         50721: tiff.ratio(*np.linalg.inv(colour.rgb_to_xyz("Rec2020")).ravel()), 50730: tiff.ratio(base_ev + float(np.log2(white)))}
     part = tiff.write(path.with_suffix(".part"), np.clip(pixels / white * 65535 + 0.5, 0, 65535), tags)
-    part.rename(path)
+    safe.replace(part, path)
     return path
 
 

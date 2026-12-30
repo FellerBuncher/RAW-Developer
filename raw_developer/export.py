@@ -1,7 +1,6 @@
 """Developing at full resolution and writing the JPEG or the 16-bit TIFF."""
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -11,7 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import colour, metadata, pipeline, restore, sidecar, tiff
+from . import colour, metadata, pipeline, restore, safe, sidecar, tiff
 from .loader import load_photo
 from .params import Settings
 from .store import ExportOptions
@@ -106,13 +105,21 @@ def export(path: Path, s: Settings | Callable[[], Settings], o: ExportOptions, v
     target.parent.mkdir(parents=True, exist_ok=True)
     exif = metadata.for_export(path, o.location) if o.metadata else Image.Exif()
     xmp = sidecar.packet(sidecar.read(path)) if o.metadata else b""
-    icc = colour.icc_profile(o.space)
     part = target.with_suffix(".part")
-    if deep:
+    try:
+        _write(part, rgb, o, exif, xmp)
+    except OSError:                                            # a full disk
+        part.unlink(missing_ok=True)
+        raise
+    safe.replace(part, target)
+    taken.add(target)
+    return target
+
+
+def _write(part: Path, rgb: np.ndarray, o: ExportOptions, exif: Image.Exif, xmp: bytes) -> None:
+    icc = colour.icc_profile(o.space)
+    if o.format == "TIFF":
         tiff.write(part, rgb, tiff.camera_data(exif) | {34675: (tiff.RAW, icc)} | ({700: (tiff.BYTE, xmp)} if xmp else {}))
     else:
         Image.fromarray(rgb).save(part, "JPEG", quality=o.quality, subsampling=0 if o.quality >= 90 else 2, optimize=True,
                                   icc_profile=icc, **({"exif": exif, "xmp": xmp} if o.metadata else {}))
-    os.replace(part, target)
-    taken.add(target)
-    return target

@@ -91,3 +91,16 @@ def shoot(tmp_path) -> Path:
     write_xmp(folder / "IMG_1.dng", 3, "Airshow &amp; aviation", "Anna",
               more=' xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+1.30"')
     return folder
+
+
+@pytest.fixture(autouse=True)
+def no_hidden_errors(monkeypatch):
+    """An error in a button, timer or thread does not stop a test by itself; this makes it fail."""
+    import sys
+    import threading
+    found = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, exc, trace: found.append(exc))
+    monkeypatch.setattr(threading, "excepthook", lambda a: found.append(a.exc_value))
+    yield
+    if found:
+        raise found[0]

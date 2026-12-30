@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from html import escape, unescape
 from pathlib import Path
 
-from . import colour
+from . import colour, safe
 from .params import COLOURS, Settings
 
 RAW_SORTER = 'x:xmptk="RAW Sorter"'
@@ -75,7 +75,7 @@ def write_settings(photo: Path, s: Settings, kelvin: float) -> None:
     attributes = "".join(f'\n    crs:{k}="{v}"' for k, v in values.items())
     text = f"{text[:start.end()]}{space}{attributes}{text[start.end():]}"
     # RAW Sorter rewrites sidecars it recognises as its own; signing it makes it keep our settings.
-    path.write_text(text.replace(RAW_SORTER, OURS), encoding="utf-8")
+    safe.write_text(path, text.replace(RAW_SORTER, OURS))
 
 
 def _remove(text: str, name: str) -> str:

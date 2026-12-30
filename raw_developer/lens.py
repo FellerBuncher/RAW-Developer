@@ -14,6 +14,8 @@ import cv2
 import lensfunpy
 import numpy as np
 
+from . import safe
+
 PROFILES = Path(__file__).parent / "models" / "lenses.xml.gz"
 GRID = 400                       # long edge of the correction map; it is smooth, so it scales to any size
 SAME = {                         # words that mean the same, and words that never tell two lenses apart
@@ -87,7 +89,7 @@ def choose(optics: Optics, model: str | None) -> None:
     except (OSError, ValueError):
         known = {}
     known[optics.lens] = model
-    _choices().write_text(json.dumps({k: v for k, v in known.items() if v is not None}, indent=1), "utf-8")
+    safe.write_text(_choices(), json.dumps({k: v for k, v in known.items() if v is not None}, indent=1))
 
 
 def profile(optics: Optics) -> str:

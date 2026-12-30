@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sqlite3
 import threading
 import time
 from collections.abc import Iterable
@@ -16,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import safe
 from .learning import Example, Taste
 from .params import LENS, ONE_PHOTO, Settings, changed, complete
 from .tags import earlier_names
@@ -135,9 +135,8 @@ def photo_key(path: Path) -> str:
 class Store:
     def __init__(self, folder: Path | None = None):
         self.folder = folder or data_dir()
-        self._db = sqlite3.connect(self.folder / "developer.db", check_same_thread=False)
+        self._db = safe.database(self.folder / "developer.db", SCHEMA)
         self._lock = threading.RLock()
-        self._db.executescript(SCHEMA)
         self._taste: Taste | None = None
 
     def _q(self, sql: str, *args) -> list:
@@ -175,7 +174,8 @@ class Store:
         return hashlib.sha256(rows[0][0].encode()).hexdigest() if rows else ""
 
     def mark_exported(self, path: Path) -> None:
-        self._q("UPDATE edits SET exported = ? WHERE photo = ?", time.time(), photo_key(path))
+        if path.exists():                                                     # not thrown away in the meantime
+            self._q("UPDATE edits SET exported = ? WHERE photo = ?", time.time(), photo_key(path))
 
     def edited(self) -> dict[str, bool]:
         """photo key -> has it been exported since the last change?"""
@@ -268,6 +268,4 @@ class Store:
             return Preferences()
 
     def save_preferences(self, p: Preferences) -> None:
-        temporary = self.folder / "settings.json.new"
-        temporary.write_text(json.dumps(asdict(p), indent=1), "utf-8")
-        os.replace(temporary, self.folder / "settings.json")
+        safe.write_text(self.folder / "settings.json", json.dumps(asdict(p), indent=1))
