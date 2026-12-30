@@ -49,6 +49,8 @@ QPushButton#Primary:disabled {{ background: {c.hover}; color: {MUTED}; }}
 QPushButton#Ai {{ background: #4b3a78; border: 1px solid #6b55a5; font-weight: 600; padding: 8px; font-size: 10.5pt; }}
 QPushButton#Ai:hover {{ background: #5a4790; }}
 QPushButton#Ai:disabled {{ background: {c.card}; border-color: {c.border}; }}
+QToolButton#Auto {{ background: #4b3a78; border: 1px solid #6b55a5; font-weight: 600; }}
+QToolButton#Auto:hover {{ background: #5a4790; }}
 QToolButton#Spark {{ background: transparent; border: none; color: {AI}; padding: 0; border-radius: 4px; font-size: 10pt; }}
 QToolButton#Spark:hover {{ background: #4b3a78; color: white; }}
 QToolButton#Spark:disabled {{ color: #4a4d55; }}

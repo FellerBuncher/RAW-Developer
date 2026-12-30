@@ -35,7 +35,7 @@ class Session:
         self._moving = not finished
         self.settings = {**self.settings, **values}
         self.touched |= values.keys() & PARAMS.keys()
-        self.by_hand |= by_hand and bool(values.keys() & PARAMS.keys())
+        self.by_hand |= by_hand and bool(values.keys() & (PARAMS.keys() | {"look"}))
         self.changed = True
 
     def _swap(self, source: list, target: list) -> bool:
@@ -91,4 +91,5 @@ def make_example(photo: Photo, advisor: Advisor | None, settings: Settings, touc
     """What there is to learn from a finished photo: what the AI would have done, and what you kept."""
     advisor = advisor or Advisor(photo, complete({k: settings[k] for k in SHAPE}))
     neutral = advisor.advise(strength=strength).neutral
-    return Example(advisor.scene, advisor.seen.embedding, neutral, {k: settings[k] for k in touched if k in PARAMS and k not in NO_AI})
+    final = {k: settings[k] for k in touched if k in PARAMS and k not in NO_AI} | {k: settings[k] for k in ("look", "look_amount")}
+    return Example(advisor.scene, advisor.seen.embedding, neutral, final)

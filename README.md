@@ -74,13 +74,29 @@ RAW Sorter uses the same keys for the same things.
 | `Ctrl+C` / `Ctrl+V` | copy / paste the settings |
 | `Ctrl+Y` | redo |
 | `Ctrl+F` / `Ctrl+E` | search / export |
+| `Ctrl+Shift+E` | export the whole folder automatically |
+| `Del` | delete (to the Recycle Bin) |
+
+## Everything automatically
+
+**✦ Auto** (`Ctrl+Shift+E`) develops and exports the whole folder, with or without its sub-folders:
+
+1. The AI sets every slider for every photo, uses the filter you usually choose for such photos, and improves the sky. It can also crop and
+   bring out vapour. Photos you edited yourself keep your edit.
+2. When it is ready the exported photos open. Select what you do not like and press `Del`: it goes to the Recycle Bin, the RAW file stays.
+3. In RAW Sorter, **Develop ▾ → RAW files without an export** (`C`) finds the RAW files that belong to what you deleted, copies or moves them to
+   another folder and opens them here, to adjust by hand. They start from what the AI made.
+4. What you change is learned, so the next automatic export suits you better.
+
+*Stop* finishes the photo it is working on and leaves the rest; the next time it goes on with the photos that have no export yet.
 
 ## It learns
 
 When you export a photo or go to the next one, the app compares what you kept with what the AI had suggested, and remembers the
 difference together with a fingerprint of the picture. The next suggestion leans towards your choices on *similar*
 photos: what you like for jets does not change your portraits. In the preferences (⚙) you choose how strongly it suggests, which
-sliders it may touch, and you can make it forget everything.
+sliders it may touch, and you can make it forget everything. It also learns which filter you like for which photos. An automatic export
+teaches it nothing by itself: only what you change does.
 
 ## Several photos at once
 
@@ -144,6 +160,9 @@ RAW Sorter's *Develop* button opens the photos you selected there, or the whole 
 
 ## Export
 
+The exported photo keeps its **file name**, and the export folder gets the same **sub-folders** as the folder you opened. If a file is
+there already you choose: keep both, replace it or leave it.
+
 JPEG or 16-bit TIFF with size, sharpening, sRGB / Display P3 / Adobe RGB, file name pattern and folder. EXIF, stars and
 keywords go along. The arrow on the Export button exports at once with a **preset**: Full size, Instagram, Print, Web, or your own.
 **Twice as large with AI** helps hard crops. It makes up fine detail, so check small text.
@@ -154,11 +173,13 @@ RAW files are **never changed**; edits live in the app's own database, and optio
 
 ```
 RAWDeveloper.exe export D:\Photos -o D:\Finished --long-edge 2560
+RAWDeveloper.exe export D:\Photos -r -o D:\Finished --existing skip
 RAWDeveloper.exe export D:\Photos\IMG_1.CR2 --for Print
 RAWDeveloper.exe export --help
 ```
 
-It uses your saved edits, and AI suggestions for photos you have not edited.
+It uses your saved edits, and for photos you have not edited what **✦ Auto** would do. `-r` includes the sub-folders and keeps them in the
+export folder; `--flat` puts everything in one folder.
 
 ## Development
 
@@ -177,7 +198,7 @@ tests, builds, checks the installer and publishes it; installed apps then update
 |---|---|
 | `params.py` | every slider: name, range, panel |
 | `loader.py`, `colour.py`, `pipeline.py` | RAW to picture, in linear Rec. 2020 floating point |
-| `vision.py`, `suggest.py`, `learning.py` | what is in the photo, what suits it, what you like |
+| `vision.py`, `suggest.py`, `learning.py`, `automatic.py` | what is in the photo, what suits it, what you like, all of it at once |
 | `lens.py`, `nikon.py`, `local.py`, `art.py` | lens corrections, Nikon's own data, masks and removing, artistic styles |
 | `restore.py`, `merge.py`, `paper.py` | AI noise reduction and enlarging, HDR and panorama, print preview |
 | `looks.py`, `export.py`, `tiff.py`, `metadata.py`, `sidecar.py`, `tags.py` | filters and LUTs, JPEG, TIFF and DNG, EXIF, XMP, search |

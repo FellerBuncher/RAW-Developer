@@ -4,6 +4,7 @@ Windows: %LOCALAPPDATA%\\RAWDeveloper, elsewhere ~/.raw_developer, or $RAW_DEVEL
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -21,6 +22,7 @@ from .tags import earlier_names
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS edits (photo TEXT PRIMARY KEY, path TEXT, settings TEXT, touched TEXT, updated REAL, exported REAL);
+CREATE TABLE IF NOT EXISTS automatic (photo TEXT PRIMARY KEY, mark TEXT);
 CREATE TABLE IF NOT EXISTS examples (photo TEXT PRIMARY KEY, scene TEXT, embedding BLOB, neutral TEXT, final TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS presets (name TEXT PRIMARY KEY, settings TEXT);
 CREATE TABLE IF NOT EXISTS versions (photo TEXT, name TEXT, settings TEXT, touched TEXT, made REAL, PRIMARY KEY (photo, name));
@@ -52,6 +54,23 @@ class ExportOptions:
     watermark: str = ""
     enlarge: bool = False                  # twice as large, by the AI
     versions: bool = False                 # every version of a photo, not just the one you see
+    tree: bool = True                      # the sub-folders of the opened folder return in the export folder
+    existing: str = "number"               # if the file is there already: number (name-2), replace, skip
+
+
+@dataclass
+class AutoOptions:
+    """The automatic export of a whole folder: what the AI does besides the sliders, and what was chosen last."""
+    subfolders: bool = True
+    filter: bool = True                    # the filter you usually choose for such photos
+    sky: bool = True
+    vapour: bool = False
+    crop: bool = False
+    preset: str = ""                       # an export preset; "" = the settings of the last export
+    folder: str = ""
+    existing: str = "skip"
+    source: str = ""                       # the last folder and where its photos went; RAW Sorter reads these
+    output: str = ""
 
 
 EXPORT_PRESETS = {
@@ -83,18 +102,21 @@ class Preferences:
     thumb_width: int = 180
     auto_update: bool = True
     export: ExportOptions = field(default_factory=ExportOptions)
+    auto: AutoOptions = field(default_factory=AutoOptions)
     export_presets: dict[str, dict] = field(default_factory=lambda: dict(EXPORT_PRESETS))
     paper: str = "Glossy photo paper"      # what the print preview shows, or an ICC profile
 
     @classmethod
     def from_dict(cls, data: dict) -> Preferences:
-        export = ExportOptions(**_known(ExportOptions, data.get("export") or {}))
-        return cls(**{k: v for k, v in _known(cls, data).items() if k != "export"}, export=export)
+        parts = {"export": ExportOptions, "auto": AutoOptions}
+        return cls(**{k: v for k, v in _known(cls, data).items() if k not in parts},
+                   **{name: kind(**_known(kind, data.get(name) or {})) for name, kind in parts.items()})
 
     def preset(self, name: str) -> ExportOptions:
         """An export preset. Folder, file name and watermark stay as they are, unless the preset has its own."""
         now = self.export
-        return replace(ExportOptions(now.folder, name=now.name, watermark=now.watermark, metadata=now.metadata, location=now.location),
+        return replace(ExportOptions(now.folder, name=now.name, watermark=now.watermark, metadata=now.metadata, location=now.location,
+                                     tree=now.tree, existing=now.existing),
                        **_known(ExportOptions, self.export_presets[name]))
 
 
@@ -139,6 +161,19 @@ class Store:
                 "settings = excluded.settings, touched = excluded.touched, updated = excluded.updated",
                 photo_key(path), str(path), json.dumps(changed(settings)), json.dumps(sorted(touched)), time.time())
 
+    def save_automatic(self, path: Path, settings: Settings, touched: set[str]) -> None:
+        """An edit made by the AI alone. It counts as yours as soon as you change it."""
+        self.save_edit(path, settings, touched)
+        self._q("INSERT OR REPLACE INTO automatic VALUES (?, ?)", photo_key(path), self._mark(path))
+
+    def is_automatic(self, path: Path) -> bool:
+        return bool(self._q("SELECT 1 FROM automatic WHERE photo = ? AND mark = ?", photo_key(path), self._mark(path)))
+
+    def _mark(self, path: Path) -> str:
+        """A fingerprint of the saved edit."""
+        rows = self._q("SELECT settings FROM edits WHERE photo = ?", photo_key(path))
+        return hashlib.sha256(rows[0][0].encode()).hexdigest() if rows else ""
+
     def mark_exported(self, path: Path) -> None:
         self._q("UPDATE edits SET exported = ? WHERE photo = ?", time.time(), photo_key(path))
 
@@ -157,6 +192,7 @@ class Store:
                 self._q("INSERT OR IGNORE INTO versions SELECT ?, name, settings, touched, made FROM versions WHERE photo = ?", key, old)
                 self._q("INSERT OR IGNORE INTO edits SELECT ?, ?, settings, touched, updated, exported FROM edits WHERE photo = ?",
                         key, str(path), old)
+                self._q("INSERT OR IGNORE INTO automatic SELECT ?, mark FROM automatic WHERE photo = ?", key, old)
 
     # ------------------------------------------------------------------ versions
     # The version you see is in `edits`; its row here has no settings. A photo without rows has one version.

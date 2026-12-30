@@ -16,7 +16,7 @@ from .vision import Seen
 CAUTION = 1.5                  # examples' worth of doubt: one photo moves a slider 40% of the way
 HALF_LIFE = 150                # photos after which an example counts half
 ZONES = ("shadows", "midtones", "highlights")
-SKIP = {"look_amount", "angle"} | {f"grade_{z}_{part}" for z in ZONES for part in ("hue", "sat")}
+SKIP = {"look", "look_amount", "angle"} | {f"grade_{z}_{part}" for z in ZONES for part in ("hue", "sat")}
 
 
 @dataclass
@@ -59,6 +59,20 @@ class Taste:
             if abs(value) >= PARAMS[key].span * 0.004:
                 out[key] = value, int((weight > 0.1).sum())
         return out
+
+    def look(self, seen: Seen) -> tuple[str, float] | None:
+        """The filter you chose for most photos like this one, and how strong; it takes at least two."""
+        if not self.examples:
+            return None
+        w, votes = self._weights(seen), {}
+        for i, e in enumerate(self.examples):
+            if "look" in e.final:                                             # not kept by older versions
+                votes.setdefault(e.final["look"], []).append((w[i], e.final.get("look_amount", 100)))
+        total = sum(weight for pairs in votes.values() for weight, _ in pairs)
+        for look, pairs in votes.items():
+            if look and len(pairs) > 1 and (mine := sum(weight for weight, _ in pairs)) >= 0.5 * (total + CAUTION):
+                return look, PARAMS["look_amount"].clamp(sum(weight * amount for weight, amount in pairs) / mine)
+        return None
 
     def grading(self, seen: Seen, keys: Iterable[str], advice) -> Settings:
         """Colour grading is a hue and an amount, which only mean something together: average them as arrows."""

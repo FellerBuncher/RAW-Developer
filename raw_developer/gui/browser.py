@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..loader import RAW_EXTENSIONS, load_preview
+from .auto import ReviewBar
 from .filmstrip import PATH, Filmstrip, Tile
 from .jobs import Jobs, to_qimage
 from .theme import MUTED, Colours
@@ -166,6 +167,9 @@ class Browser(QWidget):
         box = QVBoxLayout(right)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
+        self.review = ReviewBar()
+        self.review.hide()
+        box.addWidget(self.review)
         box.addLayout(head)
         box.addWidget(self.folders)
         box.addWidget(self.grid, 1)

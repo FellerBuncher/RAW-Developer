@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox, QP
 from raw_developer import lens, looks, restore, sidecar, updater, vision
 from raw_developer.gui import app as gui
 from raw_developer.gui import theme
+from raw_developer.gui.auto import AutoDialog
 from raw_developer.gui.canvas import keep_ratio
 from raw_developer.gui.dialogs import ExportDialog, PreferencesDialog
 from raw_developer.gui.session import Session
@@ -699,3 +700,71 @@ def test_photos_or_folder_from_raw_sorter(window, shoot, tmp_path):
 def test_looking_for_photos_can_be_stopped(shoot):
     from raw_developer.loader import find_photos
     assert len(find_photos(shoot)) == 3 and find_photos(shoot, wanted=lambda: False) == []
+
+
+def test_automatic_export_review_and_learn(window, shoot, tmp_path, monkeypatch):
+    """The whole route: export everything, delete what you do not like, adjust that photo, and the AI learns from it."""
+    inner, out = shoot / "Day 2", tmp_path / "out"
+    inner.mkdir()
+    write_dng(inner / "IMG_0.dng", picture((320, 214), 0.7, 5))
+    window.prefs.images_too = False
+
+    def fill_in(dialog):
+        until(lambda: dialog.found.text() == "4 photos")
+        dialog.subfolders.setChecked(False)
+        until(lambda: dialog.found.text() == "3 photos")
+        dialog.subfolders.setChecked(True)
+        assert dialog.folder.placeholderText() == str(shoot / "JPEG")
+        dialog.folder.setText(str(out))
+        dialog.sky.setChecked(False)
+        return True
+
+    monkeypatch.setattr(AutoDialog, "exec", fill_in)
+    window.export_automatically()
+    until(lambda: window._review and len(names(window)) == 4)
+    files = sorted(p.relative_to(out).as_posix() for p in out.rglob("*.*"))
+    assert files == ["Day 2/IMG_0.jpg", "IMG_0.jpg", "IMG_1.jpg", "IMG_2.jpg"]
+    assert window.folder == out and window.top.browsing.isChecked() and window.browser.review.isVisibleTo(window)
+    assert window.prefs.last_folder == str(shoot) and not window.top.images.isChecked()            # only for this look
+    assert (window.prefs.auto.source, window.prefs.auto.output) == (str(shoot), str(out))
+    assert len(window.store.taste()) == 0
+
+    thrown = []
+    monkeypatch.setattr(gui.QFile, "moveToTrash", lambda p: (thrown.append(Path(p).name), Path(p).unlink()) and True)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("no need to ask for an exported photo"))
+    window.strip.go(out / "IMG_1.jpg")
+    window.delete_selected()
+    assert thrown == ["IMG_1.jpg"] and (shoot / "IMG_1.dng").exists()
+    until(lambda: len(names(window)) == 3 and window.session and window.session.path == out / "IMG_2.jpg")
+
+    window.browser.review.leave.emit()
+    until(lambda: window.folder == shoot and len(names(window)) == 4)
+    assert not window.browser.review.isVisibleTo(window)
+    window.strip.go(shoot / "IMG_1.dng")
+    until(lambda: window.session.path == shoot / "IMG_1.dng" and window.session.photo)
+    start = window.session.settings                                               # it starts from what the AI made
+    assert window.store.is_automatic(window.session.path) and window.session.touched
+    window.change({"contrast": start["contrast"] + 40})
+    window.strip.go(shoot / "IMG_2.dng")
+    until(lambda: len(window.store.taste()) == 1)
+    assert not window.store.is_automatic(shoot / "IMG_1.dng")
+    example = window.store.taste().examples[0]
+    assert example.final["contrast"] - example.neutral["contrast"] > 25
+
+
+def test_own_files_are_not_deleted_without_asking(window, monkeypatch):
+    asked = []
+    monkeypatch.setattr(gui.QFile, "moveToTrash", lambda p: pytest.fail("not allowed"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: (asked.append(a[2]), QMessageBox.StandardButton.No)[1])
+    window.delete_selected()
+    assert len(asked) == 1 and "your own files" in asked[0] and len(names(window)) == 3
+
+
+def test_stop_an_export(window, tmp_path):
+    window.export_photos(list(window.photos), ExportOptions(folder=str(tmp_path / "jpg")))
+    window.stop_button.click()
+    until(lambda: not window._exporting)
+    assert len(list((tmp_path / "jpg").glob("*.jpg"))) < 3 and window.stop_button.isHidden() and not window._stopping
+    window.export_photos(list(window.photos), ExportOptions(folder=str(tmp_path / "again")))
+    until(lambda: not window._exporting)
+    assert len(list((tmp_path / "again").glob("*.jpg"))) == 3

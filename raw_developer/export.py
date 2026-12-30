@@ -1,7 +1,10 @@
 """Developing at full resolution and writing the JPEG or the 16-bit TIFF."""
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -65,28 +68,51 @@ def file_name(path: Path, pattern: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or path.stem
 
 
-def _free(target: Path) -> Path:
-    """Never overwrite: photo.jpg, photo-2.jpg, photo-3.jpg..."""
-    n, candidate = 2, target
-    while candidate.exists():
-        candidate, n = target.with_name(f"{target.stem}-{n}{target.suffix}"), n + 1
-    return candidate
+def base_folder(o: ExportOptions, root: Path) -> Path:
+    """Where the photos of the opened folder ``root`` go."""
+    return Path(o.folder) if o.folder else root / o.format
 
 
-def export(path: Path, s: Settings, o: ExportOptions, version: str = "") -> Path:
+def _folder(path: Path, o: ExportOptions, root: Path | None) -> Path:
+    """The folder for this photo: the sub-folders of ``root`` return in the export folder."""
+    if o.tree and root and path.is_relative_to(root):
+        return base_folder(o, root) / path.parent.relative_to(root)
+    return base_folder(o, path.parent)
+
+
+def _target(path: Path, o: ExportOptions, version: str, root: Path | None, taken: set[Path]) -> Path | None:
+    """The file to write; None if it exists and has to stay. Photos of one export (``taken``) never replace each other."""
+    name = file_name(path, o.name + (f"-{version}" if version else ""))
+    folder, suffix, n = _folder(path, o, root), ".tif" if o.format == "TIFF" else ".jpg", 1
+    while True:
+        target = folder / f"{name}{f'-{n}' if n > 1 else ''}{suffix}"
+        if target not in taken and not (o.existing == "number" and target.exists()):
+            break
+        n += 1
+    return None if o.existing == "skip" and target.exists() else target
+
+
+def export(path: Path, s: Settings | Callable[[], Settings], o: ExportOptions, version: str = "", root: Path | None = None,
+           taken: set[Path] | None = None) -> Path | None:
+    """Write the finished photo. ``s`` can also be a function, which is only called if there is something to write.
+    ``taken`` remembers what this export wrote. None: the file was there already and had to stay."""
+    taken = set() if taken is None else taken
+    target = _target(path, o, version, root, taken)
+    if target is None:
+        taken.add(_target(path, replace(o, existing="replace"), version, root, taken))
+        return None
     deep = o.format == "TIFF"
-    rgb = _finish(develop(path, s, o.space, deep), o)
-    folder = Path(o.folder) if o.folder else path.parent / o.format
-    folder.mkdir(parents=True, exist_ok=True)
+    rgb = _finish(develop(path, s() if callable(s) else s, o.space, deep), o)
+    target.parent.mkdir(parents=True, exist_ok=True)
     exif = metadata.for_export(path, o.location) if o.metadata else Image.Exif()
     xmp = sidecar.packet(sidecar.read(path)) if o.metadata else b""
     icc = colour.icc_profile(o.space)
-    target = _free(folder / f"{file_name(path, o.name + (f'-{version}' if version else ''))}{'.tif' if deep else '.jpg'}")
     part = target.with_suffix(".part")
     if deep:
         tiff.write(part, rgb, tiff.camera_data(exif) | {34675: (tiff.RAW, icc)} | ({700: (tiff.BYTE, xmp)} if xmp else {}))
     else:
         Image.fromarray(rgb).save(part, "JPEG", quality=o.quality, subsampling=0 if o.quality >= 90 else 2, optimize=True,
                                   icc_profile=icc, **({"exif": exif, "xmp": xmp} if o.metadata else {}))
-    part.rename(target)
+    os.replace(part, target)
+    taken.add(target)
     return target

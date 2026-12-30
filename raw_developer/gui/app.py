@@ -9,10 +9,9 @@ from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
-import cv2
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QFile, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
@@ -33,14 +32,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import local, looks, metadata, paper, pipeline, sidecar, vision
+from .. import automatic, local, looks, metadata, paper, pipeline, sidecar, vision
+from ..automatic import ART, small_render, starting_point, useful
 from ..export import export
-from ..loader import IMAGE_EXTENSIONS, Photo, find_photos, load_photo, load_preview
-from ..params import LENS, NO_AI, ONE_PHOTO, PARAMS, Settings, complete, defaults, in_panel
+from ..loader import IMAGE_EXTENSIONS, RAW_EXTENSIONS, Photo, find_photos, load_photo, load_preview
+from ..params import LENS, ONE_PHOTO, PARAMS, Settings, complete, defaults
 from ..store import ExportOptions, Store, photo_key
-from ..suggest import Advice, Advisor, better_sky
+from ..suggest import Advice, Advisor
 from ..tags import TagIndex
 from . import theme
+from .auto import AutoDialog
 from .browser import Browser
 from .canvas import WELCOME, WHOLE, Canvas, keep_ratio
 from .dialogs import ExportDialog, PreferencesDialog
@@ -54,7 +55,6 @@ from .topbar import TopBar
 from .updates import Updates
 
 KEEP_PHOTOS = 4
-ART = {"art", *(p.key for p in in_panel("art"))}
 
 
 class MainWindow(QMainWindow):
@@ -76,6 +76,9 @@ class MainWindow(QMainWindow):
         self._as_shot: tuple[Photo, np.ndarray] | None = None
         self._whole_is_old = False
         self._exporting = 0
+        self._stopping = False                                # the photos still waiting are left out
+        self._review: Path | None = None                      # the export folder you are looking through
+        self._raw_folder: Path | None = None                  # and where its photos came from
         self._scan = 0
         self._sample_timer = QTimer(self, singleShot=True, interval=350)
         self._sample_timer.timeout.connect(self._draw_samples)
@@ -110,13 +113,17 @@ class MainWindow(QMainWindow):
         self.progress = QProgressBar()
         self.progress.setFixedWidth(140)
         self.progress.hide()
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setToolTip("Finish this photo and leave the rest")
+        self.stop_button.clicked.connect(self._stop_batch)
+        self.stop_button.hide()
         self.update_button = QPushButton()
         self.update_button.hide()
         bar = QWidget(objectName="InfoBar")
         row = QHBoxLayout(bar)
         row.setContentsMargins(12, 5, 12, 5)
         row.addWidget(self.info, 1)
-        for w in (self.status, self.progress, self.update_button):
+        for w in (self.status, self.progress, self.stop_button, self.update_button):
             row.addWidget(w)
         left = QVBoxLayout()
         left.setSpacing(0)
@@ -149,6 +156,10 @@ class MainWindow(QMainWindow):
         self.top.zoom.connect(self.canvas.toggle_zoom)
         self.top.export.connect(self.export_selected)
         self.top.export_menu.connect(self._fill_exports)
+        self.top.automatic.connect(self.export_automatically)
+        self.browser.review.delete.connect(self.delete_selected)
+        self.browser.review.explorer.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder))))
+        self.browser.review.leave.connect(self._leave_review)
         self.top.tools_menu.connect(lambda menu: self.tools.fill(menu))
         self.top.paper_menu.connect(self._fill_papers)
         self.top.paper.connect(lambda _: self.refresh())
@@ -224,6 +235,7 @@ class MainWindow(QMainWindow):
         plain: list[QShortcut] = []                 # the keys both tools have do the same in RAW Sorter
         add("Ctrl+O", self.choose_folder, True)
         add("Ctrl+E", self.export_selected, True)
+        add("Ctrl+Shift+E", self.export_automatically, True)
         add("Ctrl+F", lambda: (self.top.search.setFocus(), self.top.search.selectAll()), True)
         add("Ctrl+,", self.edit_preferences, True)
         add("F11", full_screen, True)
@@ -237,6 +249,7 @@ class MainWindow(QMainWindow):
                              ("F", full_screen),
                              ("H", lambda: self.side.local.heal.click()),
                              ("E", lambda: self.side.local.remover.click()), ("Esc", escape),
+                             ("Del", self.delete_selected),
                              ("PgUp", lambda: self.strip.step(-1)), ("Left", lambda: self.strip.step(-1)),
                              ("PgDown", lambda: self.strip.step(1)), ("Right", lambda: self.strip.step(1))):
             add(keys, action)
@@ -279,16 +292,20 @@ class MainWindow(QMainWindow):
         if not path.is_dir():
             return self.say(f"{path} does not exist")
         self.folder = path
-        self.prefs.last_folder = str(path)
-        self.store.save_preferences(self.prefs)
+        if self._review and not path.is_relative_to(self._review):
+            self._review = None
+        self.browser.review.setVisible(self._review is not None)
+        if not self._review:
+            self.prefs.last_folder = str(path)
+            self.store.save_preferences(self.prefs)
         self.setWindowTitle(f"{f'{len(only)} from ' if only else ''}{path.name or path} - RAW Developer")
         self.browser.show_folder(path)
         if not only and select and select.suffix.lower() in IMAGE_EXTENSIONS:
             self.top.images.setChecked(True)                                   # otherwise it would not be in the list
         self._scan += 1
         scan, wanted = self._scan, select
-        deep = self.top.subfolders.isChecked() and path.parent != path         # not a whole disk
-        images = self.top.images.isChecked()
+        deep = (self.top.subfolders.isChecked() or self._review is not None) and path.parent != path         # not a whole disk
+        images = self.top.images.isChecked() or self._review is not None
         self.say("Looking for photos…", 60)
 
         def read_tags(photos: list[Path]) -> TagIndex:
@@ -367,12 +384,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ opening a photo
     def _starting_point(self, path: Path) -> tuple[Settings, set[str], bool]:
-        """Your saved edit, or else an exposure correction from RAW Sorter. The last value: is it an edit?"""
-        saved = self.store.edit(path)
-        if saved:
-            return *saved, True
-        ev = sidecar.read(path).exposure
-        return complete({"exposure": PARAMS["exposure"].clamp(ev)} if ev else {}), set(), False
+        return starting_point(self.store, path)
 
     def open_photo(self, path: Path) -> None:
         if self.session and self.session.path == path:
@@ -418,7 +430,7 @@ class MainWindow(QMainWindow):
         self._show_buttons()
         self.refresh()
         self._sample_timer.start()
-        if self.prefs.ai_on_open and not edited:
+        if self.prefs.ai_on_open and not edited and not self._review:
             self.ask_ai(None, only_this=True)
         self._prefetch()
 
@@ -596,7 +608,7 @@ class MainWindow(QMainWindow):
             self._learn(self.session)
 
     def _learn(self, s: Session) -> None:
-        if not self.prefs.learn or not s.photo or not s.touched:
+        if not self.prefs.learn or not s.photo or not (s.touched or s.settings["look"]):
             return
         s.by_hand = False
         settings, touched, strength = s.settings, set(s.touched), self.prefs.ai_strength / 100
@@ -604,7 +616,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ the AI
     def _allowed(self) -> list[str]:
-        return [k for k in PARAMS if k not in NO_AI and k not in self.prefs.ai_off]
+        return automatic.allowed(self.prefs)
 
     def _with_model(self, then) -> None:
         """Run from source, the scene model may still have to be downloaded; the installed app contains it."""
@@ -644,6 +656,8 @@ class MainWindow(QMainWindow):
             self._show_scene(s, advice, keys)
             self.side.show_advice(s.advice)
             values = useful(advice)
+            if keys is None:
+                values |= automatic.usual_filter(taste, s.advisor, s.settings)
             if values:
                 self.change(values, by_hand=False)
             elif keys and len(keys) == 1:
@@ -666,8 +680,9 @@ class MainWindow(QMainWindow):
         def one(path: Path) -> None:
             photo = load_photo(path)
             settings, touched, _ = self._starting_point(path)
-            values = useful(Advisor(photo, settings).advise(allowed, settings, strength, taste))
-            self.store.save_edit(path, settings | values, touched | values.keys())
+            advisor = Advisor(photo, settings)
+            values = useful(advisor.advise(allowed, settings, strength, taste))
+            self.store.save_edit(path, settings | values | automatic.usual_filter(taste, advisor, settings), touched | values.keys())
 
         self._batch(paths, one, "Suggesting", self._edited_elsewhere)
 
@@ -680,34 +695,51 @@ class MainWindow(QMainWindow):
 
         self.jobs.run(thumb, lambda image: self.model.set_thumb(path, image), priority=-2)
 
-    def _batch(self, paths: list[Path], one, verb: str, each) -> None:
-        """Do something to several photos, one after another, with a progress bar."""
+    def _stop_batch(self) -> None:
+        self._stopping = True
+        self.stop_button.setEnabled(False)
+
+    def _batch(self, paths: list[Path], one, verb: str, each, after=None) -> None:
+        """Do something to several photos, one after another, with a progress bar; ``after`` hears how many were done."""
+        skipped = object()
         if not self._exporting:
             self.progress.setRange(0, 0)
             self.progress.setValue(0)
         self.progress.setRange(0, self.progress.maximum() + len(paths))
         self.progress.show()
+        self.stop_button.setEnabled(True)
+        self.stop_button.show()
         self._exporting += len(paths)
         failures: list[str] = []
+        left_out: list[Path] = []
 
         def finished(path: Path, result, error: str = "") -> None:
             self._exporting -= 1
             self.progress.setValue(self.progress.value() + 1)
             if error:
                 failures.append(f"{path.name}: {error}")
+            elif result is skipped:
+                left_out.append(path)
             else:
                 each(path) if result is None else each(path, result)
             self.status.setText(f"{verb}… {self.progress.value()} of {self.progress.maximum()}")
             if not self._exporting:
+                self._stopping = False
+                self.stop_button.hide()
                 self.progress.hide()
                 self.progress.setRange(0, 0)
-                done = len(paths) - len(failures)
-                self.say(f"{verb}: {done} done" + (f", {len(failures)} failed" if failures else ""))
-            if failures and path == paths[-1]:
-                QMessageBox.warning(self, verb, "These photos failed:\n\n" + "\n".join(failures[:15]))
+            done = len(paths) - len(failures) - len(left_out)
+            if path == paths[-1]:
+                self.say(f"{verb}: {done} done" + (f", {len(failures)} failed" if failures else "")
+                         + (f", {len(left_out)} left out" if left_out else ""))
+                if after:
+                    after(done)
+                if failures:
+                    QMessageBox.warning(self, verb, "These photos failed:\n\n" + "\n".join(failures[:15]))
 
         for path in paths:
-            self.export_jobs.run(lambda p=path: one(p), lambda r, p=path: finished(p, r), lambda e, p=path: finished(p, None, e))
+            self.export_jobs.run(lambda p=path: skipped if self._stopping else one(p),
+                                 lambda r, p=path: finished(p, r), lambda e, p=path: finished(p, None, e))
 
     # ------------------------------------------------------------------ crop
     def _tidy(self, crop: list[float]) -> list[float] | None:
@@ -765,17 +797,8 @@ class MainWindow(QMainWindow):
         s = self.session
         if not s or not s.photo:
             return
-        now = s.settings | {k: v for k, v in defaults().items() if k in ONE_PHOTO or k in ART}      # masks are for the uncropped photo
+        now = dict(s.settings)
         self.say(f"Looking for the {'aircraft' if kind == 'vapour' else kind}…", 30)
-
-        def work() -> tuple[Settings, str] | None:
-            rgb = small_render(s.photo, now, 1200)
-            strength = {"subject": vision.outline, "sky": vision.sky, "vapour": vision.around}[kind](rgb)
-            if strength is None:
-                return None
-            values, why = better_sky(rgb, strength) if kind == "sky" else \
-                ({"vapour": 60.0, "clarity": 10.0}, "vapour brought out") if kind == "vapour" else ({}, "")
-            return local.found_mask(strength) | {"values": values}, why
 
         def done(found: tuple[Settings, str] | None) -> None:
             if self.session is not s:
@@ -787,7 +810,7 @@ class MainWindow(QMainWindow):
                 self.side.local.stop()                                        # show the result, not the mask
             self.say(found[1][:1].upper() + found[1][1:]) if found[1] else self.status.clear()
 
-        self.jobs.run(work, done, self.say, priority=3)
+        self.jobs.run(lambda: automatic.find_area(s.photo, now, kind), done, self.say, priority=3)
 
     def _seen(self) -> np.ndarray | None:
         s = self.session
@@ -940,6 +963,7 @@ class MainWindow(QMainWindow):
             menu.addAction(name, lambda n=name: self._export_as(n))
         menu.addSeparator()
         menu.addAction("Export…", self.export_selected)
+        menu.addAction("The whole folder automatically…", self.export_automatically)
 
     def _export_as(self, preset: str) -> None:
         paths = self.strip.selected()
@@ -961,18 +985,112 @@ class MainWindow(QMainWindow):
         if self.session and self.session.path in paths:       # what you export is what you meant
             self._learn(self.session)
 
-        def done(path: Path, _target: Path) -> None:
+        root, taken = self.folder, set()
+
+        def done(path: Path, _target: Path | None = None) -> None:
             self.store.mark_exported(path)
             self.model.state[path] = "exported"
             self.model.refresh(path)
 
-        def one(path: Path) -> Path:
+        def one(path: Path) -> Path | None:
             others = self.store.other_versions(path) if options.versions else {}
             for name, settings in others.items():
-                export(path, settings, options, name)
-            return export(path, self._starting_point(path)[0], options, self.store.versions(path)[1] if others else "")
+                export(path, settings, options, name, root, taken)
+            return export(path, self._starting_point(path)[0], options, self.store.versions(path)[1] if others else "", root, taken)
 
         self._batch(paths, one, "Exporting", done)
+
+    # ------------------------------------------------------------------ everything automatically
+    def export_automatically(self) -> None:
+        """Every photo of the folder with what the AI suggests, and then a look at the result."""
+        folder = self._raw_folder if self._review else self.folder
+        if not folder:
+            return self.say("Open a folder first")
+        images = self.top.images.isChecked()
+        dialog = AutoDialog(self, self.prefs, folder, self.jobs, images)
+        if not dialog.exec():
+            return
+        auto, options = dialog.options()
+        self.prefs.auto = auto
+        self.store.save_preferences(self.prefs)
+        self._save_timer.stop()
+        self.save()
+        output = Path(auto.output)
+
+        def look() -> list[Path]:
+            photos = find_photos(folder, auto.subfolders, images)
+            return [p for p in photos if p.suffix.lower() in RAW_EXTENSIONS or not p.is_relative_to(output)]
+
+        self._with_model(lambda: self.jobs.run(look, lambda photos: self._export_all(photos, folder, auto, options, output), self.say))
+
+    def _export_all(self, photos: list[Path], folder: Path, auto, options: ExportOptions, output: Path) -> None:
+        if not photos:
+            return self.say("No photos in this folder")
+        taken, prefs, before = set(), replace(self.prefs), self.folder
+
+        def one(path: Path) -> Path | None:
+            return export(path, lambda: automatic.develop(path, self.store, prefs, auto), options, root=folder, taken=taken)
+
+        def done(path: Path, target: Path | None = None) -> None:
+            if target:
+                self.store.mark_exported(path)
+            self.model.state[path] = "exported"
+            self.model.refresh(path)
+            if target and self.session and self.session.path == path and not self.session.changed:
+                self.session = None                          # show what the AI made of the photo that is open
+                self.open_photo(path)
+
+        def after(_count: int) -> None:
+            if output.is_dir() and self.folder in (before, folder):               # not if you went on somewhere else
+                self.review(output, folder)
+            elif output.is_dir():
+                self.say(f"The automatic export is ready: {output}", 30)
+
+        self._batch(photos, one, "Developing", done, after)
+
+    def review(self, output: Path, raw_folder: Path) -> None:
+        """Look through exported photos, to delete what you do not like."""
+        self._review, self._raw_folder = output, raw_folder
+        self.top.browsing.setChecked(True)
+        self.open_path(output)
+
+    def _leave_review(self) -> None:
+        self._review = None
+        if self._raw_folder:
+            self.open_path(self._raw_folder)
+
+    def delete_selected(self) -> None:
+        """To the Recycle Bin. Exported photos at once; it asks first for anything else."""
+        paths = self.strip.selected()
+        if not paths:
+            return
+        many = f"{len(paths)} photos" if len(paths) > 1 else paths[0].name
+        exports = self._review and all(p.suffix.lower() not in RAW_EXTENSIONS and p.is_relative_to(self._review) for p in paths)
+        if not exports and QMessageBox.question(
+                self, "Delete", f"Move {many} to the Recycle Bin? "
+                "These are not exported copies but your own files.") != QMessageBox.StandardButton.Yes:
+            return
+        rows = [self.model.rows[p] for p in paths]
+        if self.session and self.session.path in paths:
+            self._leave()
+            self.session = None
+        gone = set()
+        for path in paths:
+            extra = sidecar.find(path) if path.suffix.lower() in RAW_EXTENSIONS else None
+            if QFile.moveToTrash(str(path)):
+                gone.add(path)
+                self.loaded.pop(path, None)
+                if extra:
+                    QFile.moveToTrash(str(extra))
+        self.photos = [p for p in self.photos if p not in gone]
+        rest = [p for p in self.model.photos if p not in gone]
+        following = rest[min(rows[0], len(rest) - 1)] if rest else None
+        self.apply_search(following)
+        if self.top.browsing.isChecked():
+            self.browser.show_current()
+        failed = len(paths) - len(gone)
+        self.say(f"{len(gone)} photo{'s' * (len(gone) != 1)} moved to the Recycle Bin"
+                 + (f", {failed} could not be moved (open in another program?)" if failed else ""))
 
     # ------------------------------------------------------------------ preferences and updates
     def _folded(self, panel: str, open_: bool) -> None:
@@ -1027,20 +1145,6 @@ class MainWindow(QMainWindow):
         self.updates.install(self._relaunch)
         self.store.close()
         event.accept()
-
-
-def small_render(photo: Photo, settings: Settings, edge: int) -> np.ndarray:
-    """The finished photo as a thumbnail."""
-    pixels = pipeline.geometry(photo, settings)
-    k = edge / max(pixels.shape[:2])
-    small = cv2.resize(pixels, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-    frame = pipeline.Frame((small.shape[1], small.shape[0]), scale=photo.scale * k, photo=photo.full_size)
-    return pipeline.render(small, settings, photo.kelvin, photo.base_ev, frame)
-
-
-def useful(advice: Advice) -> Settings:
-    """Only the sliders the AI (or your taste) really has something to say about."""
-    return {k: v for k, v in advice.values.items() if PARAMS[k].ai or k in advice.learned}
 
 
 # ------------------------------------------------------------------ starting

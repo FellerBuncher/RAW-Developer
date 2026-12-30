@@ -6,13 +6,12 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import __version__, lens, looks, nikon, restore, vision
+from . import __version__, automatic, lens, looks, nikon, restore, vision
 from .colour import SPACES
-from .export import export
-from .loader import LoadError, find_photos, load_photo
-from .params import NO_AI, PARAMS, complete
+from .export import base_folder, export
+from .loader import RAW_EXTENSIONS, LoadError, find_photos
+from .params import complete
 from .store import Store
-from .suggest import Advisor
 
 COMMANDS = ("export", "check")
 
@@ -26,6 +25,8 @@ def _parser() -> argparse.ArgumentParser:
     ex.add_argument("-o", "--output", type=Path, help="destination folder (default: JPEG or TIFF next to the photos)")
     ex.add_argument("--for", dest="target", metavar="PRESET", help="one of your export presets, such as Instagram or Print")
     ex.add_argument("-r", "--recursive", action="store_true", help="include sub-folders")
+    ex.add_argument("--flat", action="store_true", help="everything in one folder, without the sub-folders of the source")
+    ex.add_argument("--existing", choices=("number", "replace", "skip"), help="if a file is there already: name-2, replace it or skip it")
     ex.add_argument("--include-jpeg", action="store_true", help="also JPEG, TIFF and PNG files")
     ex.add_argument("--no-ai", action="store_true", help="photos without edits: only the standard rendering")
     ex.add_argument("--preset", help="apply one of your presets instead")
@@ -41,16 +42,11 @@ def _parser() -> argparse.ArgumentParser:
 def _settings(path: Path, store: Store, args) -> dict:
     if args.preset:
         return complete(store.presets()[args.preset])
-    store.follow([path])
-    saved = store.edit(path)
-    if saved:
-        return saved[0]
     if args.no_ai:
-        return complete({})
+        store.follow([path])
+        return automatic.starting_point(store, path)[0]
     prefs = store.load_preferences()
-    keys = [k for k in PARAMS if k not in prefs.ai_off and k not in NO_AI]
-    advice = Advisor(load_photo(path)).advise(keys, strength=prefs.ai_strength / 100, taste=store.taste())
-    return complete(advice.values)
+    return automatic.develop(path, store, prefs, prefs.auto)
 
 
 def _export(args) -> int:
@@ -58,18 +54,23 @@ def _export(args) -> int:
     if args.preset and args.preset not in store.presets():
         print(f"No preset named {args.preset!r}. Yours: {', '.join(store.presets()) or 'none'}", file=sys.stderr)
         return 2
-    photos = [p for s in args.source for p in (find_photos(s, args.recursive, args.include_jpeg) if s.is_dir() else [s])]
+    photos = [(p, s if s.is_dir() else None) for s in args.source
+              for p in (find_photos(s, args.recursive, args.include_jpeg) if s.is_dir() else [s])]
     chosen = {"folder": str(args.output) if args.output else None, "quality": args.quality,
-              "long_edge": args.long_edge, "space": args.space, "format": "TIFF" if args.tiff else None, "enlarge": args.enlarge or None}
+              "long_edge": args.long_edge, "space": args.space, "format": "TIFF" if args.tiff else None, "enlarge": args.enlarge or None,
+              "tree": False if args.flat else None, "existing": args.existing}
     prefs = store.load_preferences()
     if args.target and args.target not in prefs.export_presets:
         print(f"No export preset named {args.target!r}. Yours: {', '.join(prefs.export_presets)}", file=sys.stderr)
         return 2
     options = replace(prefs.preset(args.target) if args.target else prefs.export, **{k: v for k, v in chosen.items() if v is not None})
-    failed = 0
-    for n, path in enumerate(photos, 1):
+    photos = [(p, root) for p, root in photos                            # not what it exported itself, in a folder inside the source
+              if not root or p.suffix.lower() in RAW_EXTENSIONS or base_folder(options, root) not in p.parents]
+    failed, taken = 0, set()
+    for n, (path, root) in enumerate(photos, 1):
         try:
-            print(f"[{n}/{len(photos)}] {export(path, _settings(path, store, args), options)}", flush=True)
+            made = export(path, lambda path=path: _settings(path, store, args), options, root=root, taken=taken)
+            print(f"[{n}/{len(photos)}] {made or f'{path.name}: exists already'}", flush=True)
         except (LoadError, OSError, ValueError) as exc:
             failed += 1
             print(f"[{n}/{len(photos)}] {path.name}: {exc}", file=sys.stderr)

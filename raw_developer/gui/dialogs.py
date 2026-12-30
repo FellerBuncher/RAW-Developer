@@ -40,15 +40,16 @@ from .sliders import SPARK
 from .theme import ACCENTS, BACKGROUNDS
 
 ON, OFF = Qt.CheckState.Checked, Qt.CheckState.Unchecked
+EXISTING = {"number": "Keep both: the new one gets a number", "replace": "Replace it", "skip": "Leave it, do not export again"}
 
 
-def _muted(text: str) -> QLabel:
+def muted(text: str) -> QLabel:
     label = QLabel(text, objectName="Muted")
     label.setWordWrap(True)
     return label
 
 
-def _row(*widgets) -> QHBoxLayout:
+def row(*widgets) -> QHBoxLayout:
     row = QHBoxLayout()
     for i, w in enumerate(widgets):
         row.addWidget(w, 1 if i == 0 else 0)
@@ -111,6 +112,11 @@ class ExportDialog(QDialog):
         self.metadata, self.location = QCheckBox("Keep camera data, stars and keywords"), QCheckBox("Include the GPS location")
         self.metadata.toggled.connect(self.location.setEnabled)
         self.versions = QCheckBox("Every version of the photo")
+        self.tree = QCheckBox("Keep the sub-folders")
+        self.tree.setToolTip("The export folder gets the same sub-folders as the folder you opened")
+        self.existing = QComboBox()
+        for key, text in EXISTING.items():
+            self.existing.addItem(text, key)
         self.watermark = QLineEdit()
         self.watermark.setPlaceholderText("None, or for example © Your Name")
         self.format.currentIndexChanged.connect(self._formatted)
@@ -122,16 +128,17 @@ class ExportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form = QFormLayout()
         form.setVerticalSpacing(10)
-        for label, field in (("Preset", _row(self.preset, save, self.delete)), ("Folder", _row(self.folder, browse)),
-                             ("File name", self.name), ("Format", self.format), ("Quality", self.quality_row),
-                             ("Size", _row(self.size, self.custom)), ("", self.enlarge), ("Colour space", self.space),
+        for label, field in (("Preset", row(self.preset, save, self.delete)), ("Folder", row(self.folder, browse)),
+                             ("", self.tree), ("File name", self.name), ("If a file exists", self.existing),
+                             ("Format", self.format), ("Quality", self.quality_row),
+                             ("Size", row(self.size, self.custom)), ("", self.enlarge), ("Colour space", self.space),
                              ("Output sharpening", self.sharpen), ("Watermark", self.watermark), ("", self.metadata), ("", self.location),
                              ("", self.versions)):
             form.addRow(label, field)
         box = QVBoxLayout(self)
         box.setSpacing(14)
         box.addLayout(form)
-        box.addWidget(_muted("Existing files are never overwritten. Your RAW files are never changed."))
+        box.addWidget(muted("Your RAW files are never changed."))
         box.addWidget(buttons)
         self._list_presets()
         self.show_options(prefs.export)
@@ -139,7 +146,7 @@ class ExportDialog(QDialog):
     def _formatted(self) -> None:
         kind = self.format.currentData()
         self.quality_row.setEnabled(kind == "JPEG")
-        self.folder.setPlaceholderText(f'A folder "{kind}" next to each photo')
+        self.folder.setPlaceholderText(f'A folder "{kind}" in the folder you opened')
 
     def show_options(self, o: ExportOptions) -> None:
         self.folder.setText(o.folder)
@@ -158,6 +165,8 @@ class ExportDialog(QDialog):
         self.location.setChecked(o.location)
         self.location.setEnabled(o.metadata)
         self.versions.setChecked(o.versions)
+        self.tree.setChecked(o.tree)
+        self.existing.setCurrentIndex(max(0, self.existing.findData(o.existing)))
         self.watermark.setText(o.watermark)
 
     def _browse(self) -> None:
@@ -172,7 +181,7 @@ class ExportDialog(QDialog):
                              long_edge=edge, space=self.space.currentText(), sharpen=self.sharpen.currentData(),
                              name=self.name.text().strip() or "{name}", metadata=self.metadata.isChecked(),
                              location=self.location.isChecked(), watermark=self.watermark.text(), enlarge=self.enlarge.isChecked(),
-                             versions=self.versions.isChecked())
+                             versions=self.versions.isChecked(), tree=self.tree.isChecked(), existing=self.existing.currentData())
 
     # ------------------------------------------------------------------ presets
     def _list_presets(self, current: str = "") -> None:
@@ -244,11 +253,11 @@ class PreferencesDialog(QDialog):
         self.auto_update = self._tick("Update automatically", p.auto_update)
         self.write_xmp = self._tick("Also save the sliders in XMP sidecars, for Lightroom and Camera Raw", p.write_xmp)
         return self._page(
-            self.auto_update, _muted("New versions are downloaded from GitHub in the background and installed when you close "
+            self.auto_update, muted("New versions are downloaded from GitHub in the background and installed when you close "
                                      "or restart the app."),
             self.check_updates, self.write_xmp,
-            _muted("Filters, LUTs, crop, tone curve and colour grading stay in RAW Developer. Your RAW files are never changed."),
-            _muted(f"RAW Developer {__version__} · your edits are kept in {self.store.folder}"))
+            muted("Filters, LUTs, crop, tone curve and colour grading stay in RAW Developer. Your RAW files are never changed."),
+            muted(f"RAW Developer {__version__} · your edits are kept in {self.store.folder}"))
 
     def _ai(self) -> QWidget:
         p = self.prefs
@@ -270,7 +279,7 @@ class PreferencesDialog(QDialog):
                 item.setCheckState(0, OFF if q.key in p.ai_off else ON)
         return self._page(self.on_open, QLabel("How strong the suggestions are"), row,
                           QLabel("What “Suggest all” may set"), self.tree,
-                          _muted("Sliders you untick keep their own ✦ button."))
+                          muted("Sliders you untick keep their own ✦ button."))
 
     def _taste(self) -> QWidget:
         p, taste = self.prefs, self.store.taste()
@@ -290,7 +299,7 @@ class PreferencesDialog(QDialog):
         forget = QPushButton("Forget what it learned…")
         forget.setEnabled(bool(len(taste)))
         forget.clicked.connect(lambda: self._forget(table, forget))
-        self.taste_note = _muted(f"Learned from {len(taste)} photo{'s' * (len(taste) != 1)}. After you change or export a photo, "
+        self.taste_note = muted(f"Learned from {len(taste)} photo{'s' * (len(taste) != 1)}. After you change or export a photo, "
                                  "the difference with the AI's suggestion is remembered and added to the next ones. Photos that "
                                  "look alike count most. All of it stays on this PC.")
         return self._page(self.learn, self.taste_note, table, forget)
@@ -312,7 +321,7 @@ class PreferencesDialog(QDialog):
             item.setFlags((item.flags() | Qt.ItemFlag.ItemIsUserCheckable) & ~Qt.ItemFlag.ItemIsDropEnabled)
             item.setCheckState(OFF if key in self.prefs.hidden_panels else ON)
             self.panels.addItem(item)
-        return self._page(_muted("Drag to change the order, untick what you do not use."), self.panels)
+        return self._page(muted("Drag to change the order, untick what you do not use."), self.panels)
 
     def _appearance(self) -> QWidget:
         self.accent = QComboBox()

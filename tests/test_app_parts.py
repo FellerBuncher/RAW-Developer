@@ -4,13 +4,14 @@ import io
 import json
 import sqlite3
 import struct
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from raw_developer import cli, metadata, pipeline, sidecar, updater
+from raw_developer import automatic, cli, metadata, pipeline, sidecar, updater, vision
 from raw_developer.export import export
 from raw_developer.learning import Example, Taste
 from raw_developer.loader import load_photo
@@ -20,7 +21,7 @@ from raw_developer.suggest import Advisor, horizon_angle
 from raw_developer.tags import TagIndex, raw_sorter_names, split_query
 from raw_developer.vision import Seen
 
-from .conftest import picture
+from .conftest import picture, write_dng
 
 
 @pytest.fixture
@@ -326,3 +327,54 @@ def test_command_line(shoot, tmp_path, capsys):
     (shoot / "broken.dng").write_bytes(b"II*\0rubbish")
     assert cli.main(["export", str(shoot / "broken.dng")]) == 1
     assert cli.main(["check"]) == 0
+
+
+def test_export_keeps_names_and_sub_folders(shoot, tmp_path):
+    inner, out = shoot / "Day 2" / "Best", tmp_path / "out"
+    inner.mkdir(parents=True)
+    other = write_dng(inner / "IMG_0.dng", picture((320, 214), 0.7, 5))
+    options, s, taken = ExportOptions(folder=str(out)), defaults(), set()
+    assert export(shoot / "IMG_0.dng", s, options, root=shoot, taken=taken) == out / "IMG_0.jpg"
+    assert export(other, s, options, root=shoot, taken=taken) == out / "Day 2" / "Best" / "IMG_0.jpg"
+    assert export(other, s, replace(options, folder="", format="TIFF"), root=shoot) == shoot / "TIFF" / "Day 2" / "Best" / "IMG_0.tif"
+    assert export(other, s, replace(options, folder=""), root=tmp_path / "elsewhere") == inner / "JPEG" / "IMG_0.jpg"
+    # a file that exists: a number, replaced, or left alone (and then nothing is developed)
+    assert export(other, s, options, root=shoot).name == "IMG_0-2.jpg"
+    before = (out / "IMG_0.jpg").read_bytes()
+    assert export(shoot / "IMG_0.dng", lambda: pytest.fail("not needed"), replace(options, existing="skip"), root=shoot) is None
+    assert (out / "IMG_0.jpg").read_bytes() == before
+    assert export(shoot / "IMG_0.dng", complete({"exposure": 2}), replace(options, existing="replace"), root=shoot) == out / "IMG_0.jpg"
+    assert (out / "IMG_0.jpg").read_bytes() != before
+    # all in one folder: two photos with one name never replace each other, also not the second time
+    flat, taken = replace(options, folder=str(tmp_path / "flat"), tree=False, existing="replace"), set()
+    assert [export(p, s, flat, root=shoot, taken=taken).name for p in (shoot / "IMG_0.dng", other)] == ["IMG_0.jpg", "IMG_0-2.jpg"]
+    flat, taken = replace(flat, existing="skip"), set()
+    assert [export(p, s, flat, root=shoot, taken=taken) for p in (shoot / "IMG_0.dng", other)] == [None, None]
+
+
+def test_automatic_settings(shoot, tmp_path):
+    store, prefs = Store(tmp_path), Preferences()
+    path = shoot / "IMG_1.dng"
+    first = automatic.develop(path, store, prefs, prefs.auto)
+    assert store.is_automatic(path) and first["exposure"] != 0 and store.edit(path)[0] == first
+    assert len(store.taste()) == 0                                         # nobody looked at it: nothing to learn
+    # the taste learned since then is used for what the AI made, not for what you made
+    seen = Seen("aviation", 1.0, vision.embed(None))
+    for i in range(4):
+        store.learn(shoot / f"IMG_{i % 3}.dng", Example("aviation", seen.embedding, {"contrast": 0},
+                                                        {"contrast": 60, "look": "Kodak" if i else None, "look_amount": 80}))
+    assert automatic.develop(path, store, prefs, prefs.auto)["contrast"] > first["contrast"] + 20
+    store.save_edit(path, complete({"contrast": -7}), {"contrast"})
+    assert not store.is_automatic(path)
+    assert automatic.develop(path, store, prefs, prefs.auto) == complete({"contrast": -7})
+    store.close()
+
+
+def test_learns_the_usual_filter():
+    seen = Seen("aviation", 1.0, None)
+    chose = lambda look, amount=100: Example("aviation", None, {}, {"look": look, "look_amount": amount})
+    old = Example("aviation", None, {}, {"contrast": 5})
+    assert Taste([]).look(seen) is None and Taste([old, chose("A")]).look(seen) is None
+    assert Taste([old, chose("A", 60), chose("A", 80)]).look(seen) == ("A", 70)
+    assert Taste([chose("A"), chose("A"), chose(None), chose(None), chose(None)]).look(seen) is None
+    assert Taste([chose("A"), chose("A")]).summary() == [] and Taste([chose("A")] * 3).corrections(seen, ["contrast"]) == {}

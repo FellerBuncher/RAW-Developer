@@ -21,6 +21,7 @@ class TopBar(QWidget):
     paper_menu = Signal(QMenu)
     paper = Signal(bool)                         # print preview
     preferences = Signal()
+    automatic = Signal()
 
     def __init__(self, subfolders: bool, images_too: bool):
         super().__init__(objectName="TopBar")
@@ -81,6 +82,8 @@ class TopBar(QWidget):
         export.setToolTip("Export the selected photos (Ctrl+E). The arrow exports at once with a preset")
         export.clicked.connect(self.export)
         self._menu(export, self.export_menu)
+        auto = self._button("✦ Auto", "Export the whole folder automatically, with what the AI suggests (Ctrl+Shift+E)", self.automatic)
+        auto.setObjectName("Auto")
 
         box = QHBoxLayout(self)
         box.setContentsMargins(12, 8, 12, 8)
@@ -92,7 +95,7 @@ class TopBar(QWidget):
         for w in (self.stars, self.everywhere, self.count):
             box.addWidget(w)
         box.addSpacing(6)
-        for w in (tools, self.undo_button, self.redo_button, self.before, self.split, self.proof, zoom, prefs, export):
+        for w in (tools, self.undo_button, self.redo_button, self.before, self.split, self.proof, zoom, prefs, auto, export):
             box.addWidget(w)
 
     def _option(self, menu: QMenu, text: str, on: bool) -> QAction:
