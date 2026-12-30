@@ -207,7 +207,7 @@ tests, builds, checks the installer and publishes it; installed apps then update
 
 ## Licence and credits
 
-MIT. Uses [LibRaw](https://www.libraw.org) through rawpy, [Lensfun](https://lensfun.github.io) (LGPL-3.0) through lensfunpy,
+Free to use, but not to change: see [LICENSE](LICENSE). Uses [LibRaw](https://www.libraw.org) through rawpy, [Lensfun](https://lensfun.github.io) (LGPL-3.0) through lensfunpy,
 OpenCV, ONNX Runtime and Qt (PySide6). The AI models, lens measurements and film looks have their own licences, listed in
 [raw_developer/models](raw_developer/models/README.md). Names of films, cameras and lenses are trademarks of their owners and
 only say what a look or profile resembles; this project is not connected to them.
